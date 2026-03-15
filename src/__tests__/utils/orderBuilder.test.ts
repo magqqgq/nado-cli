@@ -1,0 +1,416 @@
+import BigNumber from 'bignumber.js';
+import { describe, expect, it, vi } from 'vitest';
+
+import {
+  buildEngineOrder,
+  buildPriceTriggerOrder,
+  calculateTwapExpiration,
+  roundToIncrement,
+  toExecutionType,
+  type MarketData,
+} from '../../utils/orderBuilder.js';
+
+// ---------------------------------------------------------------------------
+// Mock @nadohq/client so we don't need real network calls
+// ---------------------------------------------------------------------------
+
+vi.mock('@nadohq/client', async () => {
+  const BN = (await import('bignumber.js')).default;
+  return {
+    addDecimals: (v: number) => BigInt(Math.round(v * 1e18)),
+    toBigDecimal: (v: bigint | number) => new BN(v.toString()),
+    getOrderNonce: () => '0xdeadbeef',
+    packOrderAppendix: (opts: Record<string, unknown>) => {
+      return BigInt(
+        (opts.orderExecutionType === 'ioc' ? 1 : 0) | (opts.reduceOnly ? 2 : 0),
+      );
+    },
+    ProductEngineType: { PERP: 'perp', SPOT: 'spot' },
+  };
+});
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function mockClient(bid: number, ask: number): any {
+  return {
+    market: {
+      getAllMarkets: vi.fn().mockResolvedValue([
+        {
+          productId: 1,
+          priceIncrement: new BigNumber('0.1'),
+          sizeIncrement: new BigNumber('1000000000000000'),
+        },
+        {
+          productId: 3,
+          priceIncrement: new BigNumber('0.01'),
+          sizeIncrement: new BigNumber('100000000000000'),
+        },
+      ]),
+      getLatestMarketPrice: vi.fn().mockResolvedValue({
+        bid: new BigNumber(bid),
+        ask: new BigNumber(ask),
+      }),
+    },
+  };
+}
+
+const md1: MarketData = {
+  priceIncrement: new BigNumber('0.1'),
+  sizeIncrement: new BigNumber('1000000000000000'),
+};
+
+// ---------------------------------------------------------------------------
+// toExecutionType
+// ---------------------------------------------------------------------------
+
+describe('toExecutionType', () => {
+  it('maps gtc to default', () => {
+    expect(toExecutionType('gtc')).toBe('default');
+  });
+
+  it('maps ioc to ioc', () => {
+    expect(toExecutionType('ioc')).toBe('ioc');
+  });
+
+  it('maps fok to fok', () => {
+    expect(toExecutionType('fok')).toBe('fok');
+  });
+
+  it('maps post_only to post_only', () => {
+    expect(toExecutionType('post_only')).toBe('post_only');
+  });
+
+  it('falls back to default for unknown values', () => {
+    expect(toExecutionType('unknown')).toBe('default');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// roundToIncrement
+// ---------------------------------------------------------------------------
+
+describe('roundToIncrement', () => {
+  it('rounds down to nearest increment', () => {
+    const result = roundToIncrement(
+      new BigNumber('105.7'),
+      new BigNumber('10'),
+    );
+    expect(result.toNumber()).toBe(100);
+  });
+
+  it('returns exact value when already aligned', () => {
+    const result = roundToIncrement(new BigNumber('100'), new BigNumber('10'));
+    expect(result.toNumber()).toBe(100);
+  });
+
+  it('returns the value unchanged when increment is zero', () => {
+    const result = roundToIncrement(new BigNumber('105.7'), new BigNumber('0'));
+    expect(result.toNumber()).toBe(105.7);
+  });
+
+  it('rounds down small decimal increments', () => {
+    const result = roundToIncrement(
+      new BigNumber('0.0157'),
+      new BigNumber('0.005'),
+    );
+    expect(result.toNumber()).toBe(0.015);
+  });
+
+  it('handles negative values (rounds toward zero)', () => {
+    const result = roundToIncrement(
+      new BigNumber('-105.7'),
+      new BigNumber('10'),
+    );
+    // ROUND_DOWN truncates toward zero: -10.57 -> -10 -> -100
+    expect(result.toNumber()).toBe(-100);
+  });
+
+  it('handles very small increments', () => {
+    const result = roundToIncrement(
+      new BigNumber('1.23456789'),
+      new BigNumber('0.0001'),
+    );
+    expect(result.toFixed(4)).toBe('1.2345');
+  });
+
+  it('handles large values', () => {
+    const result = roundToIncrement(
+      new BigNumber('99999.99'),
+      new BigNumber('100'),
+    );
+    expect(result.toNumber()).toBe(99900);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// calculateTwapExpiration
+// ---------------------------------------------------------------------------
+
+describe('calculateTwapExpiration', () => {
+  it('returns a timestamp in the future', () => {
+    const now = Math.floor(Date.now() / 1000);
+    const expiration = calculateTwapExpiration(10, 30);
+    expect(expiration).toBeGreaterThanOrEqual(now + 275 - 1);
+    expect(expiration).toBeLessThanOrEqual(now + 275 + 2);
+  });
+
+  it('includes 5s buffer', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2025-01-01T00:00:00Z'));
+
+    const baseUnix = Math.floor(
+      new Date('2025-01-01T00:00:00Z').getTime() / 1000,
+    );
+    const expiration = calculateTwapExpiration(5, 60);
+    expect(expiration).toBe(baseUnix + 245);
+
+    vi.useRealTimers();
+  });
+
+  it('handles 2 orders with 1s interval', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2025-06-01T12:00:00Z'));
+
+    const baseUnix = Math.floor(
+      new Date('2025-06-01T12:00:00Z').getTime() / 1000,
+    );
+    const expiration = calculateTwapExpiration(2, 1);
+    expect(expiration).toBe(baseUnix + 6);
+
+    vi.useRealTimers();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// buildEngineOrder
+// ---------------------------------------------------------------------------
+
+// sizeIncrement = 1e15, so 0.01 -> addDecimals -> 1e16 -> rounded to 1e16 (10 * 1e15)
+const AMOUNT_0_01_X18 = '10000000000000000';
+
+describe('buildEngineOrder', () => {
+  it('builds a market long order (ioc, bid + slippage)', async () => {
+    const client = mockClient(50000, 50100);
+    const result = await buildEngineOrder({
+      client,
+      productId: 1,
+      amount: 0.01,
+      slippagePct: 2,
+      orderExecutionType: 'ioc',
+      reduceOnly: false,
+    });
+
+    // bid 50000 * 1.02 = 51000, rounded to 0.1 increment = "51000"
+    expect(result).toEqual({
+      productId: 1,
+      order: {
+        price: '51000',
+        amount: AMOUNT_0_01_X18,
+        expiration: expect.any(Number),
+        nonce: '0xdeadbeef',
+        appendix: 1n, // ioc=1, reduceOnly=0
+      },
+    });
+  });
+
+  it('builds a market short order (ioc, ask - slippage)', async () => {
+    const client = mockClient(50000, 50100);
+    const result = await buildEngineOrder({
+      client,
+      productId: 1,
+      amount: -0.01,
+      slippagePct: 2,
+      orderExecutionType: 'ioc',
+      reduceOnly: false,
+    });
+
+    // ask 50100 * 0.98 = 49098, rounded to 0.1 = "49098"
+    expect(result).toEqual({
+      productId: 1,
+      order: {
+        price: '49098',
+        amount: `-${AMOUNT_0_01_X18}`,
+        expiration: expect.any(Number),
+        nonce: '0xdeadbeef',
+        appendix: 1n,
+      },
+    });
+  });
+
+  it('builds a limit order at exact price with default execution', async () => {
+    const client = mockClient(50000, 50100);
+    const result = await buildEngineOrder({
+      client,
+      productId: 1,
+      amount: 0.01,
+      price: 49000,
+      orderExecutionType: 'default',
+      reduceOnly: false,
+    });
+
+    expect(result).toEqual({
+      productId: 1,
+      order: {
+        price: '49000',
+        amount: AMOUNT_0_01_X18,
+        expiration: expect.any(Number),
+        nonce: '0xdeadbeef',
+        appendix: 0n, // default=0, reduceOnly=0
+      },
+    });
+  });
+
+  it('skips getAllMarkets when marketData is pre-resolved', async () => {
+    const client = mockClient(50000, 50100);
+    const result = await buildEngineOrder({
+      client,
+      productId: 1,
+      amount: 0.01,
+      price: 49000,
+      orderExecutionType: 'default',
+      reduceOnly: false,
+      marketData: md1,
+    });
+
+    expect(client.market.getAllMarkets).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      productId: 1,
+      order: {
+        price: '49000',
+        amount: AMOUNT_0_01_X18,
+        expiration: expect.any(Number),
+        nonce: '0xdeadbeef',
+        appendix: 0n,
+      },
+    });
+  });
+
+  it('throws when bid is zero for a long market order', async () => {
+    const client = mockClient(0, 50100);
+    await expect(
+      buildEngineOrder({
+        client,
+        productId: 1,
+        amount: 0.01,
+        orderExecutionType: 'ioc',
+        reduceOnly: false,
+      }),
+    ).rejects.toThrow('No bid price');
+  });
+
+  it('throws when ask is zero for a short market order', async () => {
+    const client = mockClient(50000, 0);
+    await expect(
+      buildEngineOrder({
+        client,
+        productId: 1,
+        amount: -0.01,
+        orderExecutionType: 'ioc',
+        reduceOnly: false,
+      }),
+    ).rejects.toThrow('No ask price');
+  });
+
+  it('throws for unknown product when no marketData provided', async () => {
+    const client = mockClient(50000, 50100);
+    await expect(
+      buildEngineOrder({
+        client,
+        productId: 999,
+        amount: 0.01,
+        price: 100,
+        orderExecutionType: 'default',
+        reduceOnly: false,
+      }),
+    ).rejects.toThrow('Unknown product 999');
+  });
+
+  it('throws when isolated margin is used without leverage', async () => {
+    const client = mockClient(50000, 50100);
+    await expect(
+      buildEngineOrder({
+        client,
+        productId: 1,
+        amount: 0.01,
+        price: 50000,
+        orderExecutionType: 'default',
+        reduceOnly: false,
+        marginMode: 'isolated',
+      }),
+    ).rejects.toThrow('leverage is required');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// buildPriceTriggerOrder
+// ---------------------------------------------------------------------------
+
+describe('buildPriceTriggerOrder', () => {
+  it('builds a stop-market long trigger (ioc, bid + slippage, reduceOnly)', async () => {
+    const client = mockClient(50000, 50100);
+    const result = await buildPriceTriggerOrder({
+      client,
+      productId: 1,
+      amount: 0.01,
+      slippagePct: 2,
+      reduceOnly: true,
+    });
+
+    // no price -> market order uses bid * (1 + slippage) = 51000
+    expect(result).toEqual({
+      productId: 1,
+      order: {
+        price: '51000',
+        amount: AMOUNT_0_01_X18,
+        expiration: expect.any(Number),
+        nonce: '0xdeadbeef',
+        appendix: 3n, // ioc=1 | reduceOnly=2
+      },
+    });
+  });
+
+  it('builds a stop-limit short trigger (default execution, exact price)', async () => {
+    const client = mockClient(50000, 50100);
+    const result = await buildPriceTriggerOrder({
+      client,
+      productId: 1,
+      amount: -0.01,
+      price: 48000,
+      reduceOnly: true,
+    });
+
+    // explicit price -> limit order, execution = 'default'
+    expect(result).toEqual({
+      productId: 1,
+      order: {
+        price: '48000',
+        amount: `-${AMOUNT_0_01_X18}`,
+        expiration: expect.any(Number),
+        nonce: '0xdeadbeef',
+        appendix: 2n, // default=0 | reduceOnly=2
+      },
+    });
+  });
+
+  it('skips getAllMarkets when marketData is pre-resolved', async () => {
+    const client = mockClient(50000, 50100);
+    const result = await buildPriceTriggerOrder({
+      client,
+      productId: 1,
+      amount: 0.01,
+      reduceOnly: true,
+      marketData: md1,
+    });
+
+    expect(client.market.getAllMarkets).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      productId: 1,
+      order: {
+        price: '51000',
+        amount: AMOUNT_0_01_X18,
+        expiration: expect.any(Number),
+        nonce: '0xdeadbeef',
+        appendix: 3n,
+      },
+    });
+  });
+});
