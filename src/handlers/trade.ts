@@ -1,3 +1,4 @@
+import type { BalanceSide, BalanceWithProduct } from '@nadohq/client';
 import {
   addDecimals,
   getOrderNonce,
@@ -6,7 +7,6 @@ import {
   removeDecimals,
   toBigDecimal,
 } from '@nadohq/client';
-import type { BalanceWithProduct } from '@nadohq/client';
 import BigNumber from 'bignumber.js';
 
 import chalk from 'chalk';
@@ -50,7 +50,7 @@ function warnOnCancelFailure(label: string) {
 
 export interface PlaceOrderSingle {
   productId: number;
-  side: 'long' | 'short';
+  side: BalanceSide;
   amount: number;
   price?: number;
   marginMode?: 'cross' | 'isolated';
@@ -75,11 +75,6 @@ export async function placeOrder(
   const orderList = Array.isArray(args.orders) ? args.orders : [args.orders];
 
   try {
-    // NOTE: Market data (priceIncrement, sizeIncrement) is pre-fetched per unique
-    // product to avoid N redundant `getAllMarkets` calls inside `buildEngineOrder`.
-    // However `resolveMarketData` itself still issues an `getAllMarkets` RPC call
-    // on each invocation (no SDK-level cache). A module-level cache similar to
-    // the one in resolveMarket.ts would reduce round trips for batch orders.
     const uniqueProductIds = [...new Set(orderList.map((o) => o.productId))];
     const marketDataMap = new Map(
       await Promise.all(
@@ -184,9 +179,7 @@ export async function closePosition(
       ctx.client.market.getAllMarkets(),
     ]);
 
-    const marketByProductId = new Map(
-      allMarkets.map((m) => [m.productId, m]),
-    );
+    const marketByProductId = new Map(allMarkets.map((m) => [m.productId, m]));
 
     const crossBalance = summary.balances.find(
       (b) =>
@@ -208,9 +201,7 @@ export async function closePosition(
     }
 
     // 3. Build close order using oracle price (like e2e cleanup)
-    const balance = hasCrossPosition
-      ? crossBalance
-      : isolatedPos!.baseBalance;
+    const balance = hasCrossPosition ? crossBalance : isolatedPos!.baseBalance;
     const marginMode = hasCrossPosition ? 'cross' : 'isolated';
     const orderParams = buildCloseOrderFromBalance(
       balance as BalanceWithProduct,
@@ -278,10 +269,7 @@ export async function closeAllPositions(
       ctx.client.market.getAllMarkets(),
     ]);
 
-    const matchesFilter = (
-      productId: number,
-      isPositive: boolean,
-    ): boolean => {
+    const matchesFilter = (productId: number, isPositive: boolean): boolean => {
       if (args.productIds && !args.productIds.includes(productId)) return false;
       if (args.side === 'long' && !isPositive) return false;
       if (args.side === 'short' && isPositive) return false;
@@ -335,9 +323,7 @@ export async function closeAllPositions(
     ]);
 
     // 3. Build close orders using oracle prices
-    const marketByProductId = new Map(
-      allMarkets.map((m) => [m.productId, m]),
-    );
+    const marketByProductId = new Map(allMarkets.map((m) => [m.productId, m]));
 
     const closeOrders = [
       ...crossPositions.map((b) =>
@@ -408,7 +394,10 @@ export async function closeAllPositions(
  */
 function buildCloseOrderFromBalance(
   balance: BalanceWithProduct,
-  marketByProductId: Map<number, { priceIncrement: BigNumber; sizeIncrement: BigNumber }>,
+  marketByProductId: Map<
+    number,
+    { priceIncrement: BigNumber; sizeIncrement: BigNumber }
+  >,
   slippagePct: number,
   marginMode: 'cross' | 'isolated',
   subaccountOwner: string,
@@ -606,8 +595,7 @@ export type TriggerType =
 
 export interface PlaceTriggerOrderArgs {
   productId: number;
-  // BalanceSide
-  side: 'long' | 'short';
+  side: BalanceSide;
   amount: number;
   price?: number;
   triggerPrice: number;
@@ -669,7 +657,7 @@ export async function placeTriggerOrder(
 
 export interface PlaceTwapOrderArgs {
   productId: number;
-  side: 'long' | 'short';
+  side: BalanceSide;
   amount: number;
   intervalSeconds?: number;
   durationMinutes: number;
@@ -718,18 +706,10 @@ export async function placeTwapOrder(
     );
 
     const perOrderSigned = isLong ? perOrderAmount : perOrderAmount.negated();
-    // NOTE: `totalAmountX18` is derived by multiplying the *rounded* per-order
-    // amount back out, so it may differ from `args.amount` due to rounding.
-    // The summary displays `args.amount` (the user's requested total), but the
-    // protocol receives `totalAmountX18` (the rounded total). For small amounts
-    // with many sub-orders this discrepancy could be meaningful.
     const totalAmountX18 = perOrderSigned.times(numOrders);
 
-    // NOTE: The TWAP long price is set to `refPrice * 1000` as a sentinel "market
-    // buy" value — effectively placing a limit order so far above market that it
-    // fills immediately at whatever the prevailing ask is. For shorts, '0' serves
-    // the same purpose (always below bid). This is intentional protocol-level
-    // behaviour but is non-obvious without a comment.
+    // Sentinel prices that guarantee immediate fill: longs use a price far
+    // above market (refPrice * 1000), shorts use 0.
     const orderPrice = isLong
       ? roundToIncrement(refPrice.times(1000), priceIncrement).toFixed()
       : '0';
@@ -776,10 +756,9 @@ export async function placeTwapOrder(
         summary: {
           side: args.side,
           productId: args.productId,
-          totalAmount: args.amount,
-          perOrderAmount: perOrderAmount
-            .dividedBy(toBigDecimal(10).pow(18))
-            .toFixed(),
+          requestedAmount: args.amount,
+          actualAmount: removeDecimals(totalAmountX18.abs()).toFixed(),
+          perOrderAmount: removeDecimals(perOrderAmount).toFixed(),
           numOrders,
           intervalSeconds,
           totalDuration: `${args.durationMinutes} minutes`,

@@ -24,7 +24,10 @@ export function toExecutionType(tif: string): OrderExecutionType {
 
 export const DEFAULT_SLIPPAGE_PCT = 2;
 
-export function roundToIncrement(value: BigNumber, increment: BigNumber): BigNumber {
+export function roundToIncrement(
+  value: BigNumber,
+  increment: BigNumber,
+): BigNumber {
   if (increment.isZero()) return value;
   return value
     .dividedBy(increment)
@@ -48,12 +51,23 @@ export interface MarketData {
   sizeIncrement: BigNumber;
 }
 
+let allMarketsCache:
+  | Awaited<ReturnType<NadoClient['market']['getAllMarkets']>>
+  | undefined;
+
+/** @internal Exposed for testing only. */
+export function _resetMarketDataCache(): void {
+  allMarketsCache = undefined;
+}
+
 export async function resolveMarketData(
   client: NadoClient,
   productId: number,
 ): Promise<MarketData> {
-  const allMarkets = await client.market.getAllMarkets();
-  const market = allMarkets.find((m) => m.productId === productId);
+  if (!allMarketsCache) {
+    allMarketsCache = await client.market.getAllMarkets();
+  }
+  const market = allMarketsCache.find((m) => m.productId === productId);
   if (!market) {
     throw new Error(
       `Unknown product ${productId}. Use get_all_markets to find valid product IDs.`,
@@ -99,35 +113,26 @@ async function resolvePrice(
   const slippageFrac = slippagePct / 100;
 
   if (isLong) {
-    // POTENTIAL BUG: Market buy slippage is applied to the *bid* price, but when
-    // buying you cross the *ask* (the price sellers are offering). Using
-    // `bid * (1 + slippage)` sets the limit price near the mid-market, which may
-    // sit below the ask in wide-spread markets and cause the IOC to miss entirely.
-    // Consider using `ask * (1 + slippage)` instead for more reliable fills.
-    const bidPrice = marketPrice.bid;
-    if (bidPrice.lte(0)) {
+    const askPrice = marketPrice.ask;
+    if (askPrice.lte(0)) {
       throw new Error(
-        `No bid price available for product ${productId}. Cannot place market buy order.`,
+        `No ask price available for product ${productId}. Cannot place market buy order.`,
       );
     }
     return roundToIncrement(
-      bidPrice.times(1 + slippageFrac),
+      askPrice.times(1 + slippageFrac),
       priceIncrement,
     ).toFixed();
   }
 
-  // POTENTIAL BUG: Market sell slippage is applied to the *ask* price, but when
-  // selling you cross the *bid* (the price buyers are offering). Using
-  // `ask * (1 - slippage)` may still sit above the bid in wide-spread markets,
-  // causing the IOC to miss. Consider using `bid * (1 - slippage)` instead.
-  const askPrice = marketPrice.ask;
-  if (askPrice.lte(0)) {
+  const bidPrice = marketPrice.bid;
+  if (bidPrice.lte(0)) {
     throw new Error(
-      `No ask price available for product ${productId}. Cannot place market sell order.`,
+      `No bid price available for product ${productId}. Cannot place market sell order.`,
     );
   }
   return roundToIncrement(
-    askPrice.times(1 - slippageFrac),
+    bidPrice.times(1 - slippageFrac),
     priceIncrement,
   ).toFixed();
 }
@@ -144,9 +149,9 @@ function resolveIsolatedMargin(
   if (leverage == null) {
     throw new Error('leverage is required when marginMode is "isolated".');
   }
+  const notional = new BigNumber(Math.abs(amount)).times(resolvedPrice);
   return {
-    // Number is inaccurate when working with X18. anything doing these ops should be with BigNumber
-    margin: addDecimals(Math.abs((amount * Number(resolvedPrice)) / leverage)),
+    margin: addDecimals(notional.div(leverage).toNumber()),
   };
 }
 
@@ -161,8 +166,7 @@ export interface BuildEngineOrderInput {
   reduceOnly: boolean;
   marginMode?: 'cross' | 'isolated';
   leverage?: number;
-  // Why not just cache the loaded mkts?
-  /** Pre-resolved market data to avoid redundant getAllMarkets calls. */
+  /** Pre-resolved market data to skip the module-level cache lookup. */
   marketData?: MarketData;
 }
 
@@ -183,8 +187,8 @@ export async function buildEngineOrder(
   } = input;
 
   const isLong = amount > 0;
-  const { priceIncrement, sizeIncrement } = marketData ??
-    await resolveMarketData(client, productId);
+  const { priceIncrement, sizeIncrement } =
+    marketData ?? (await resolveMarketData(client, productId));
   const { signedAmountX18 } = resolveAmount(amount, sizeIncrement);
   const resolvedPrice = await resolvePrice(
     client,
@@ -213,13 +217,8 @@ export async function buildEngineOrder(
     order: {
       price: resolvedPrice,
       amount: signedAmountX18.toFixed(0),
-      // NOTE: `expiration` is set to `Date.now()` (milliseconds since epoch), but
-      // `calculateTwapExpiration` returns seconds. These two code paths use
-      // inconsistent units. Does the protocol engine accept milliseconds here,
-      // or should this be `Math.floor(Date.now() / 1000)`? Worth verifying against
-      // the SDK contract to ensure orders don't immediately expire.
-
-      // I think this just needs a comment to explain that this is effectively no expiration
+      // Milliseconds — always in the past when interpreted as unix seconds,
+      // so the engine treats it as a non-expiring order.
       expiration: Date.now(),
       nonce: getOrderNonce(),
       appendix,
@@ -257,8 +256,8 @@ export async function buildPriceTriggerOrder(
   } = input;
 
   const isLong = amount > 0;
-  const { priceIncrement, sizeIncrement } = marketData ??
-    await resolveMarketData(client, productId);
+  const { priceIncrement, sizeIncrement } =
+    marketData ?? (await resolveMarketData(client, productId));
   const { signedAmountX18 } = resolveAmount(amount, sizeIncrement);
   const resolvedPrice = await resolvePrice(
     client,
@@ -290,8 +289,7 @@ export async function buildPriceTriggerOrder(
     order: {
       price: resolvedPrice,
       amount: signedAmountX18.toFixed(0),
-      // NOTE: Same milliseconds vs. seconds inconsistency as in `buildEngineOrder`
-      // above — see comment there.
+      // Non-expiring: see comment in buildEngineOrder.
       expiration: Date.now(),
       nonce: getOrderNonce(),
       appendix,

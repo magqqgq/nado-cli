@@ -1,12 +1,10 @@
-import { removeDecimals } from '@nadohq/client';
+import { ProductEngineType, removeDecimals } from '@nadohq/client';
 
 import type { NadoContext } from '../context.js';
-import {
-  renderOrderbook,
-  type OrderbookLevel,
-} from '../output/orderbook.js';
+import { renderOrderbook, type OrderbookLevel, type OrderbookIncrements } from '../output/orderbook.js';
 import { ToolExecutionError } from '../utils/errors.js';
 import { fmtProductIds } from '../utils/formatting.js';
+import { resolveMarketData } from '../utils/orderBuilder.js';
 import { getMarkets } from '../utils/resolveMarket.js';
 import { subscribeBookDepth } from '../ws/subscribe.js';
 import type { CommandResult } from './types.js';
@@ -15,9 +13,7 @@ import type { CommandResult } from './types.js';
 // get_all_markets
 // ---------------------------------------------------------------------------
 
-export async function getAllMarkets(
-  ctx: NadoContext,
-): Promise<CommandResult> {
+export async function getAllMarkets(ctx: NadoContext): Promise<CommandResult> {
   try {
     const [data, metadata] = await Promise.all([
       ctx.client.market.getAllMarkets(),
@@ -27,17 +23,21 @@ export async function getAllMarkets(
 
     return {
       data,
-      headers: ['ID', 'Name', 'Symbol', 'Type', 'Price Increment', 'Size Increment'],
+      headers: [
+        'ID',
+        'Name',
+        'Symbol',
+        'Type',
+        'Price Increment',
+        'Size Increment',
+      ],
       rows: data.map((m) => {
         const meta = nameById.get(m.productId);
         return [
           String(m.productId),
           meta?.marketName ?? '-',
           meta?.symbol ?? '-',
-          // NOTE: Magic number comparison — use `ProductEngineType.PERP` (imported
-          // at the top of this file) instead of `=== 1` for readability and safety
-          // against future enum value changes.
-          m.type === 1 ? 'perp' : 'spot',
+          m.type === ProductEngineType.PERP ? 'perp' : 'spot',
           m.priceIncrement.toFixed(),
           m.sizeIncrement.toFixed(),
         ];
@@ -281,6 +281,7 @@ function mergeBookLevels(
   existing: OrderbookLevel[],
   updates: OrderbookLevel[],
   descending: boolean,
+  maxLevels?: number,
 ): OrderbookLevel[] {
   const byPrice = new Map(existing.map((l) => [l.price, l]));
 
@@ -294,6 +295,9 @@ function mergeBookLevels(
 
   const result = Array.from(byPrice.values());
   result.sort((a, b) => (descending ? b.price - a.price : a.price - b.price));
+  if (maxLevels != null && result.length > maxLevels) {
+    result.length = maxLevels;
+  }
   return result;
 }
 
@@ -306,10 +310,18 @@ export async function watchOrderbook(
   ctx: NadoContext,
   args: WatchOrderbookArgs,
 ): Promise<void> {
-  const initialData = await ctx.client.market.getMarketLiquidity({
-    productId: args.productId,
-    depth: args.depth,
-  });
+  const [initialData, marketData] = await Promise.all([
+    ctx.client.market.getMarketLiquidity({
+      productId: args.productId,
+      depth: args.depth,
+    }),
+    resolveMarketData(ctx.client, args.productId),
+  ]);
+
+  const increments: OrderbookIncrements = {
+    priceIncrement: marketData.priceIncrement.toNumber(),
+    sizeIncrement: marketData.sizeIncrement.toNumber(),
+  };
 
   let latestBids: OrderbookLevel[] = initialData.bids.map((b) => ({
     price: b.price.toNumber(),
@@ -319,16 +331,11 @@ export async function watchOrderbook(
     price: a.price.toNumber(),
     size: removeDecimals(a.liquidity).toNumber(),
   }));
-  // NOTE: `latestBids` and `latestAsks` are unbounded — as levels are added they
-  // grow without limit. For high-depth books or long-running sessions this could
-  // consume significant memory. Consider capping to `args.depth` levels after
-  // each merge so the arrays stay bounded.
-
   function draw() {
     const output = renderOrderbook(args.marketName, {
       bids: latestBids,
       asks: latestAsks,
-    });
+    }, increments);
     process.stdout.write('\x1B[2J\x1B[H');
     process.stdout.write(output + '\n');
   }
@@ -346,22 +353,19 @@ export async function watchOrderbook(
       const askUpdates = (event.asks as [string, string][]).map(([p, l]) =>
         parseWsLevel(p, l),
       );
-      latestBids = mergeBookLevels(latestBids, bidUpdates, true);
-      latestAsks = mergeBookLevels(latestAsks, askUpdates, false);
+      latestBids = mergeBookLevels(latestBids, bidUpdates, true, args.depth);
+      latestAsks = mergeBookLevels(latestAsks, askUpdates, false, args.depth);
       draw();
     },
   );
 
   return new Promise<void>((resolve) => {
     const onExit = () => {
+      process.removeListener('SIGINT', onExit);
+      process.removeListener('SIGTERM', onExit);
       handle.close();
       resolve();
     };
-    // NOTE: These signal listeners are added to the process but never removed
-    // after resolution. In the interactive shell, calling `market orderbook --watch`
-    // multiple times in one session would accumulate SIGINT/SIGTERM listeners,
-    // eventually triggering Node's MaxListenersExceededWarning. Consider calling
-    // `process.removeListener('SIGINT', onExit)` after the promise resolves.
     process.on('SIGINT', onExit);
     process.on('SIGTERM', onExit);
   });

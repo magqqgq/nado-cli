@@ -36,24 +36,17 @@ export function createAuthCommand(): Command {
     .description('Configure credentials and defaults')
     .argument('[key]', `Setting to configure: ${VALID_KEYS.join(', ')}`)
     .argument('[value]', 'Value to set')
-    .option('--testnet', 'Write credentials to the testnet section')
-    .action(
-      async (
-        key: string | undefined,
-        value: string | undefined,
-        opts: { testnet?: boolean },
-      ) => {
-        if (key && value) {
-          setKeyValue(key, value, opts.testnet ?? false);
-        } else if (key) {
-          console.error(chalk.red(`Usage: nado auth set <key> <value>`));
-          console.error(chalk.dim(`Valid keys: ${VALID_KEYS.join(', ')}`));
-          process.exitCode = 1;
-        } else {
-          await setInteractive();
-        }
-      },
-    );
+    .action(async (key: string | undefined, value: string | undefined) => {
+      if (key && value) {
+        setKeyValue(key, value);
+      } else if (key) {
+        console.error(chalk.red(`Usage: nado auth set <key> <value>`));
+        console.error(chalk.dim(`Valid keys: ${VALID_KEYS.join(', ')}`));
+        process.exitCode = 1;
+      } else {
+        await setInteractive();
+      }
+    });
 
   auth
     .command('whoami')
@@ -81,9 +74,7 @@ export function createAuthCommand(): Command {
 
   auth
     .command('link-signer')
-    .description(
-      'Link a signer address to your subaccount for 1-click trading',
-    )
+    .description('Link a signer address to your subaccount for 1-click trading')
     .argument(
       '<address>',
       `Signer address to link (use ${ZERO_ADDR} to revoke)`,
@@ -95,9 +86,7 @@ export function createAuthCommand(): Command {
         const summary = [
           '',
           chalk.bold(
-            isRevoke
-              ? '  Revoke linked signer'
-              : '  Link signer to subaccount',
+            isRevoke ? '  Revoke linked signer' : '  Link signer to subaccount',
           ),
           `  Signer:     ${address}`,
           `  Subaccount: ${ctx.subaccountName}`,
@@ -127,7 +116,7 @@ export function createSetupCommand(): Command {
     });
 }
 
-function setKeyValue(key: string, value: string, testnet: boolean): void {
+function setKeyValue(key: string, value: string): void {
   const toml = loadTomlConfig();
 
   switch (key) {
@@ -138,22 +127,12 @@ function setKeyValue(key: string, value: string, testnet: boolean): void {
         return;
       }
       toml.credentials = toml.credentials ?? {};
-      if (testnet) {
-        toml.credentials.testnet = toml.credentials.testnet ?? {};
-        toml.credentials.testnet.subaccount_owner = value;
-      } else {
-        toml.credentials.subaccount_owner = value;
-      }
+      toml.credentials.subaccount_owner = value;
       break;
     }
     case 'private-key': {
       toml.credentials = toml.credentials ?? {};
-      if (testnet) {
-        toml.credentials.testnet = toml.credentials.testnet ?? {};
-        toml.credentials.testnet.private_key = value;
-      } else {
-        toml.credentials.private_key = value;
-      }
+      toml.credentials.private_key = value;
       break;
     }
     case 'network': {
@@ -222,32 +201,19 @@ async function setInteractive(): Promise<void> {
     return;
   }
 
+  const currentName = toml.default?.subaccount_name ?? 'default';
+  const nameInput = await ask(
+    `Subaccount name ${chalk.dim(`[${currentName}]`)}: `,
+  );
+  const subaccountName = nameInput.trim() || currentName;
+
   const currentKey = toml.credentials?.private_key;
   const keyDisplay = currentKey ? 'set — press Enter to keep' : 'not set';
-  // NOTE: `rl` is closed here before `askSecret` so that `setRawMode` can take
-  // over stdin. Afterwards a new `rl2` instance is created for the final prompt.
-  // This split-readline approach is fragile: if `askSecret` throws, `rl2` is
-  // never created or closed. Consider refactoring to use a single readline
-  // instance throughout, or use a dedicated secret-input library.
   rl.close();
   const keyInput = await askSecret(
     `Private key ${chalk.dim(`[${keyDisplay}]`)}: `,
   );
   const privateKey = keyInput.trim() || currentKey || undefined;
-  const rl2 = readline.createInterface({
-    input: process.stdin,
-    output: process.stdout,
-  });
-  const ask2 = (prompt: string): Promise<string> =>
-    new Promise((resolve) => rl2.question(prompt, resolve));
-
-  const currentName = toml.default?.subaccount_name ?? 'default';
-  const nameInput = await ask2(
-    `Subaccount name ${chalk.dim(`[${currentName}]`)}: `,
-  );
-  const subaccountName = nameInput.trim() || currentName;
-
-  rl2.close();
 
   toml.default = { data_env: dataEnv, subaccount_name: subaccountName };
   toml.credentials = toml.credentials ?? {};
@@ -261,26 +227,33 @@ async function setInteractive(): Promise<void> {
 }
 
 function askSecret(prompt: string): Promise<string> {
+  if (!process.stdin.isTTY) {
+    const rl = readline.createInterface({
+      input: process.stdin,
+      output: process.stdout,
+    });
+    return new Promise((resolve) =>
+      rl.question(prompt, (answer) => {
+        rl.close();
+        resolve(answer);
+      }),
+    );
+  }
+
   return new Promise((resolve) => {
     process.stdout.write(prompt);
     const buf: Buffer[] = [];
     const wasRaw = process.stdin.isRaw;
-    // NOTE: `setRawMode` throws if stdin is not a TTY (e.g. when piping input
-    // or running in CI). There is no guard here, so the process will crash with
-    // an unhandled exception in non-interactive environments. Consider checking
-    // `process.stdin.isTTY` first and falling back to a regular readline prompt.
     process.stdin.setRawMode(true);
     process.stdin.resume();
 
     const onData = (key: Buffer): void => {
       const ch = key[0];
       if (ch === 3) {
-        // Ctrl-C
         process.stdout.write('\n');
         process.exit(130);
       }
       if (ch === 13 || ch === 10) {
-        // Enter
         process.stdout.write('\n');
         process.stdin.setRawMode(wasRaw ?? false);
         process.stdin.pause();
@@ -289,7 +262,6 @@ function askSecret(prompt: string): Promise<string> {
         return;
       }
       if (ch === 127 || ch === 8) {
-        // Backspace
         buf.pop();
       } else {
         buf.push(key);
@@ -336,11 +308,7 @@ async function setup1ct(): Promise<void> {
     const chainEnv = envConfig.defaultChainEnv;
 
     // Step 2: Wallet address
-    const currentOwner = isTestnet
-      ? (toml.credentials?.testnet?.subaccount_owner ??
-        toml.credentials?.subaccount_owner ??
-        '')
-      : (toml.credentials?.subaccount_owner ?? '');
+    const currentOwner = toml.credentials?.subaccount_owner ?? '';
     const ownerInput = await ask(
       `  Your wallet address (EOA) ${chalk.dim(currentOwner ? `[${currentOwner}]` : '')}: `,
     );
@@ -437,21 +405,12 @@ async function setup1ct(): Promise<void> {
           subaccountName,
         });
 
-        const ZERO_ADDR = '0x0000000000000000000000000000000000000000';
         if (linked.signer.toLowerCase() === signerAddress.toLowerCase()) {
           console.log(chalk.green('  Already linked! ✓'));
           autoLinked = true;
-        } else if (
-          // NOTE: After the `===` check above has already excluded the equal case,
-          // the second condition `linked.signer.toLowerCase() !== signerAddress.toLowerCase()`
-          // is always true here (it is the logical complement of the already-handled
-          // branch). The `linked.signer === ZERO_ADDR` sub-condition is therefore
-          // redundant — the block runs regardless. Simplify to a plain `else`.
-          linked.signer === ZERO_ADDR ||
-          linked.signer.toLowerCase() !== signerAddress.toLowerCase()
-        ) {
+        } else {
           console.log(chalk.dim('  Linking signer on-chain...'));
-          // EIP712 expects signer as bytes32 — use subaccountToHex (address + empty name) like the web app
+          // EIP712 expects signer as bytes32 - use subaccountToHex (address + empty name) like the web app
           const signerBytes32 = subaccountToHex({
             subaccountOwner: signerAddress,
             subaccountName: '',
@@ -476,14 +435,15 @@ async function setup1ct(): Promise<void> {
       const account = privateKeyToAccount(hotPrivateKey as Address);
       signerAddress = account.address;
 
-      // NOTE: The generated private key is printed to stdout (not stderr). This
-      // means it can be captured by shell output redirection, CI log scrapers,
-      // or terminal scrollback. Consider printing it to stderr, or at least
-      // displaying a strong warning that it should be treated as sensitive.
-      console.log(
-        `\n  Generated hot private key: ${chalk.cyan(hotPrivateKey)}`,
+      console.error(
+        chalk.yellow(
+          '\n  ⚠ The key below is sensitive — do not share or log it.\n',
+        ),
       );
-      console.log(
+      console.error(
+        `  Generated hot private key: ${chalk.cyan(hotPrivateKey)}`,
+      );
+      console.error(
         chalk.yellow('\n  ⚠ You must link this signer in the Nado web app:\n') +
           `  1. Go to ${chalk.underline(
             isTestnet ? 'https://testnet.nado.xyz' : 'https://app.nado.xyz',
@@ -498,14 +458,8 @@ async function setup1ct(): Promise<void> {
     // Step 5: Save config
     toml.default = { data_env: dataEnv, subaccount_name: subaccountName };
     toml.credentials = toml.credentials ?? {};
-    if (isTestnet) {
-      toml.credentials.testnet = toml.credentials.testnet ?? {};
-      toml.credentials.testnet.private_key = hotPrivateKey;
-      toml.credentials.testnet.subaccount_owner = owner;
-    } else {
-      toml.credentials.private_key = hotPrivateKey;
-      toml.credentials.subaccount_owner = owner;
-    }
+    toml.credentials.private_key = hotPrivateKey;
+    toml.credentials.subaccount_owner = owner;
 
     saveTomlConfig(toml);
 

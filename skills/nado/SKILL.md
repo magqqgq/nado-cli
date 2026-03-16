@@ -81,9 +81,6 @@ subaccount_name = "default"
 [credentials]
 private_key = "0x..."
 subaccount_owner = "0x..."      # only needed when using a linked signer
-
-[credentials.testnet]           # optional override for testnet
-private_key = "0x..."
 ```
 
 Or use the interactive configurator:
@@ -130,8 +127,7 @@ Spot products have **even** IDs (0, 2, 4…). Perp products have **odd** IDs (1,
 Markets can be referenced by symbol (`BTC`, `ETH`), full name (`BTC-PERP`, `ETH`), or numeric product ID. The `long`/`short` commands auto-resolve to perp markets; `buy`/`sell` auto-resolve to spot markets.
 
 ```bash
-# nit - this reads very weirdly, `nado market list`? 
-nado market markets    # List all product IDs and names
+nado market list       # List all product IDs and names
 ```
 
 ## Quick Command Reference
@@ -153,7 +149,7 @@ nado setup                           # 1-click trading setup wizard
 ### Market Data
 
 ```bash
-nado market markets                          # List all available markets
+nado market list                             # List all available markets
 nado market price BTC                        # Best bid/ask for one market
 nado market prices BTC ETH SOL               # Bid/ask for multiple markets
 nado market orderbook BTC --depth 20         # Orderbook depth
@@ -172,9 +168,7 @@ All account commands use your configured wallet. Override with `--owner <address
 nado account summary                         # Balances, health, positions
 nado account positions                       # Open perp positions (cross + isolated)
 nado account orders                          # Open orders across all markets
-# Unclear whether this would return spot or perp?
-# Is AI the primary user of the CLI? if so, taking in product IDs is better than fuzzy matching
-nado account orders BTC ETH                  # Open orders filtered by market
+nado account orders BTC ETH                  # Open orders filtered by market (matches both spot and perp)
 nado account history --limit 50              # Recent filled/cancelled orders
 nado account history --product-ids BTC,ETH   # Filter history by market
 nado account fees                            # Maker/taker fee rates
@@ -308,18 +302,7 @@ Example prompt to user:
 
 ## Trigger Types
 
-# Can't AI just figure out possible types?
-
-When placing trigger orders (stop-loss / take-profit), use one of these trigger conditions:
-
-| Trigger Type           | Description                              |
-| ---------------------- | ---------------------------------------- |
-| `oracle_price_above`   | Fires when oracle price rises above      |
-| `oracle_price_below`   | Fires when oracle price drops below      |
-| `last_price_above`     | Fires when last trade price rises above  |
-| `last_price_below`     | Fires when last trade price drops below  |
-| `mid_price_above`      | Fires when mid-market price rises above  |
-| `mid_price_below`      | Fires when mid-market price drops below  |
+Run `nado trade trigger --help` to see all valid `--trigger-type` values (e.g. `oracle_price_above`, `oracle_price_below`). The CLI validates the choice automatically.
 
 ## Common Workflows
 

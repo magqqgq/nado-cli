@@ -1,5 +1,6 @@
 import {
   ProductEngineType,
+  removeDecimals,
   toPrintableObject,
   type BigDecimalish,
   toBigDecimal,
@@ -25,6 +26,7 @@ import { getMarkets } from '../utils/resolveMarket.js';
 import {
   requireOwner,
   resolveMarketArgs,
+  resolveMarketArgsAll,
   run,
   splitMarketArgs,
 } from './helpers.js';
@@ -188,7 +190,7 @@ export function createAccountCommand(): Command {
         const metaNameById = new Map(metaMarkets.map((m) => [m.productId, m.marketName]));
 
         if (marketArgs.length > 0) {
-          const resolved = await resolveMarketArgs(ctx, marketArgs);
+          const resolved = await resolveMarketArgsAll(ctx, marketArgs);
           productIds = resolved.map((m) => m.productId);
           nameById = new Map(resolved.map((m) => [m.productId, m.marketName]));
         } else {
@@ -365,7 +367,7 @@ function buildPositionRow(
   mode: string,
 ): string[] {
   const amount = toBigDecimal(b.amount);
-  const size = amount.div('1e18');
+  const size = removeDecimals(amount);
   const isLong = size.gt(0);
   const side = isLong ? 'long' : 'short';
   const oracle = toBigDecimal(b.oraclePrice);
@@ -386,8 +388,7 @@ function buildPositionRow(
     if (!amount.isZero()) {
       entry = netEntry.div(amount).abs().toFixed(2);
     }
-    // unrealizedPnl = (amount * exitPrice - netEntryUnrealized) / 1e18
-    const pnl = amount.times(exitPrice).minus(netEntry).div('1e18');
+    const pnl = removeDecimals(amount.times(exitPrice).minus(netEntry));
     pnlStr = fmtPnl(pnl.toNumber());
   } else {
     pnlStr = chalk.dim('-');

@@ -12,6 +12,7 @@ import { type ProductEngineType } from '@nadohq/client';
 import {
   getMarkets,
   type Market,
+  resolveAllProducts,
   resolveProduct,
 } from '../utils/resolveMarket.js';
 
@@ -134,6 +135,29 @@ export async function resolveMarketArgs(
 ): Promise<Market[]> {
   const markets = await getMarkets(ctx.dataEnv, ctx.chainEnv);
   return inputs.map((input) => resolveProduct(markets, input, typeFilter));
+}
+
+/**
+ * Resolve multiple market identifiers, returning *all* matching markets per
+ * input (e.g. "BTC" → both the spot and perp product). Useful for queries
+ * where narrowing to a single type would silently hide results.
+ */
+export async function resolveMarketArgsAll(
+  ctx: NadoContext,
+  inputs: string[],
+): Promise<Market[]> {
+  const markets = await getMarkets(ctx.dataEnv, ctx.chainEnv);
+  const seen = new Set<number>();
+  const result: Market[] = [];
+  for (const input of inputs) {
+    for (const m of resolveAllProducts(markets, input)) {
+      if (!seen.has(m.productId)) {
+        seen.add(m.productId);
+        result.push(m);
+      }
+    }
+  }
+  return result;
 }
 
 /**

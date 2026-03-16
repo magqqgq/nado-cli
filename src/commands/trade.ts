@@ -43,17 +43,10 @@ export function createTradeCommand(): Command {
   trade
     .command('close')
     .description('Close an open position (cross or isolated)')
-    .argument(
-      '<market>',
-      'Symbol, name, or product ID (e.g. BTC, ETH-PERP, 1)',
-    )
+    .argument('<market>', 'Symbol, name, or product ID (e.g. BTC, ETH, 1)')
     .option('--slippage <pct>', 'Slippage tolerance %', '2')
     .action(
-      async (
-        marketArg: string,
-        opts: { slippage: string },
-        cmd: Command,
-      ) => {
+      async (marketArg: string, opts: { slippage: string }, cmd: Command) => {
         await runConfirmed(cmd, async (ctx) => {
           const m = await resolveMarketArg(ctx, marketArg);
           const slippage = parseFloat(opts.slippage);
@@ -80,12 +73,12 @@ export function createTradeCommand(): Command {
   trade
     .command('close-all')
     .description('Close all open perp positions')
-    // NOTE: `--side` accepts free-form text with no `.choices(['long', 'short'])`
-    // constraint. An invalid value like `--side both` would pass silently and be
-    // cast to `'long' | 'short' | undefined` without runtime validation.
-    // Consider adding `.choices(['long', 'short'])` via an `addOption(new Option...)`
-    // call to enforce valid values at the CLI layer.
-    .option('-s, --side <side>', 'Filter: close only long or short positions')
+    .addOption(
+      new Option(
+        '-s, --side <side>',
+        'Filter: close only long or short positions',
+      ).choices(['long', 'short']),
+    )
     .option(
       '--product-ids <ids>',
       'Filter by markets (comma-separated symbols or IDs)',
@@ -221,8 +214,7 @@ export function createTradeCommand(): Command {
 
           return {
             summary,
-            execute: () =>
-              cancelTriggerOrders(ctx, { productIds, digests }),
+            execute: () => cancelTriggerOrders(ctx, { productIds, digests }),
           };
         });
       },
@@ -330,7 +322,10 @@ export function createTradeCommand(): Command {
     .option('-m, --margin <mode>', 'Margin mode: cross or isolated', 'cross')
     .option('--leverage <leverage>', 'Leverage for isolated margin')
     .option('--slippage <pct>', 'Slippage tolerance %', '2')
-    .option('--no-reduce-only', 'Allow increasing position (default: reduce-only)')
+    .option(
+      '--no-reduce-only',
+      'Allow increasing position (default: reduce-only)',
+    )
     .action(
       async (
         marketArg: string,
@@ -377,9 +372,7 @@ export function createTradeCommand(): Command {
                 triggerType: opts.triggerType as TriggerType,
                 price,
                 marginMode: opts.margin as 'cross' | 'isolated',
-                leverage: opts.leverage
-                  ? parseFloat(opts.leverage)
-                  : undefined,
+                leverage: opts.leverage ? parseFloat(opts.leverage) : undefined,
                 slippagePct: parseFloat(opts.slippage),
                 reduceOnly: opts.reduceOnly,
               }),
@@ -408,17 +401,10 @@ function addPerpCommand(
   parent
     .command(name)
     .description(`Place a perp ${side} order`)
-    .argument(
-      '<market>',
-      'Symbol, name, or product ID (e.g. BTC, ETH-PERP, 1)',
-    )
+    .argument('<market>', 'Symbol, name, or product ID (e.g. BTC, ETH, 1)')
     .argument('<amount>', 'Order size in base units (e.g. 0.01)')
     .option('-p, --price <price>', 'Limit price (omit for market order)')
-    .option(
-      '-m, --margin <mode>',
-      'Margin mode: cross or isolated',
-      'cross',
-    )
+    .option('-m, --margin <mode>', 'Margin mode: cross or isolated', 'cross')
     .option('--leverage <leverage>', 'Leverage for isolated margin')
     .option('--tif <tif>', 'Time in force: gtc, ioc, fok, post_only')
     .option('--reduce-only', 'Reduce-only order')

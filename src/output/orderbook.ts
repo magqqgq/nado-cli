@@ -12,9 +12,15 @@ interface OrderbookSnapshot {
 
 const BLOCK = '\u2588';
 
+export interface OrderbookIncrements {
+  priceIncrement: number;
+  sizeIncrement: number;
+}
+
 export function renderOrderbook(
   market: string,
   snapshot: OrderbookSnapshot,
+  increments: OrderbookIncrements,
 ): string {
   const termWidth = process.stdout.columns || 80;
   const now = new Date();
@@ -37,8 +43,8 @@ export function renderOrderbook(
   }
 
   const maxSize = Math.max(...allLevels.map((l) => l.size));
-  const priceDecs = guessPriceDecimals(allLevels);
-  const sizeDecs = guessSizeDecimals(allLevels);
+  const priceDecs = decimalsFromIncrement(increments.priceIncrement);
+  const sizeDecs = decimalsFromIncrement(increments.sizeIncrement);
 
   const priceColW = Math.max(
     6,
@@ -119,23 +125,8 @@ function padLeft(str: string, width: number): string {
   return str.padStart(width);
 }
 
-// Why do we need to guess anything if we can just get the market config via a query?
-function guessPriceDecimals(levels: OrderbookLevel[]): number {
-  let maxDec = 1;
-  for (const l of levels) {
-    const s = l.price.toString();
-    const dot = s.indexOf('.');
-    if (dot >= 0) maxDec = Math.max(maxDec, s.length - dot - 1);
-  }
-  return Math.min(maxDec, 6);
+function decimalsFromIncrement(increment: number): number {
+  if (increment <= 0 || increment >= 1) return 0;
+  return Math.min(6, Math.max(0, -Math.floor(Math.log10(increment))));
 }
 
-function guessSizeDecimals(levels: OrderbookLevel[]): number {
-  let maxDec = 2;
-  for (const l of levels) {
-    const s = l.size.toString();
-    const dot = s.indexOf('.');
-    if (dot >= 0) maxDec = Math.max(maxDec, s.length - dot - 1);
-  }
-  return Math.min(maxDec, 6);
-}

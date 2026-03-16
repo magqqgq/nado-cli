@@ -11,7 +11,12 @@ import {
   getTickers,
   watchOrderbook,
 } from '../handlers/market.js';
-import { resolveMarketArg, resolveMarketArgs, run, runWatch } from './helpers.js';
+import {
+  resolveMarketArg,
+  resolveMarketArgs,
+  run,
+  runWatch,
+} from './helpers.js';
 
 export function createMarketCommand(): Command {
   const market = new Command('market').description('Market data commands');
@@ -19,9 +24,7 @@ export function createMarketCommand(): Command {
   market
     .command('price')
     .description('Get best bid/ask for a market')
-    // We never really call a perp ETH-PERP on the FE, the backend returned endpoint uses market names from the old Vertex days and was never changed
-    // We could ask them to change it to ETHUSDT0 etc if we want
-    .argument('<market>', 'Symbol, name, or product ID (e.g. BTC, ETH-PERP, 2)')
+    .argument('<market>', 'Symbol, name, or product ID (e.g. BTC, ETH, 2)')
     .action(async (marketArg: string, _opts: unknown, cmd: Command) => {
       await run(cmd, async (ctx) => {
         const m = await resolveMarketArg(ctx, marketArg);
@@ -42,7 +45,13 @@ export function createMarketCommand(): Command {
         const productIds = resolved.map((m) => m.productId);
         const result = await getMarketPrices(ctx, { productIds });
 
-        const printed = toPrintableObject(result.data) as { marketPrices: Array<{ productId: number; bid?: string; ask?: string }> };
+        const printed = toPrintableObject(result.data) as {
+          marketPrices: Array<{
+            productId: number;
+            bid?: string;
+            ask?: string;
+          }>;
+        };
         const prices = printed.marketPrices ?? [];
         const byId = new Map(prices.map((p) => [p.productId, p]));
         result.headers = ['Market', 'Product', 'Bid', 'Ask'];
@@ -148,7 +157,7 @@ export function createMarketCommand(): Command {
     });
 
   market
-    .command('markets')
+    .command('list')
     .description('List all available markets')
     .action(async (_opts: unknown, cmd: Command) => {
       await run(cmd, (ctx) => getAllMarkets(ctx));

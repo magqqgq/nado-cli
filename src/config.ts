@@ -3,7 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 import type { ChainEnv } from '@nadohq/client';
-import TOML from 'toml';
+import * as TOML from '@iarna/toml';
 
 import { ALL_DATA_ENVS, type DataEnv, getDataEnvConfig } from './dataEnv.js';
 
@@ -45,11 +45,6 @@ export interface TomlConfig {
   credentials?: {
     private_key?: string;
     subaccount_owner?: string;
-    // why do we need this to be a separate config?
-    testnet?: {
-      private_key?: string;
-      subaccount_owner?: string;
-    };
   };
 }
 
@@ -61,46 +56,30 @@ export function loadTomlConfig(): TomlConfig {
     const raw = fs.readFileSync(CONFIG_PATH, 'utf-8');
     return TOML.parse(raw) as TomlConfig;
   } catch {
-    // nit: could perhaps log the error
     return {};
   }
 }
 
 export function saveTomlConfig(config: TomlConfig): void {
   ensureConfigDir();
-  const lines: string[] = [];
 
-  // NOTE: This is a manual TOML serializer using string interpolation.
-  // If any value contains a double-quote character (e.g. a subaccount name
-  // like my"name), the resulting file will be invalid TOML. Consider using a
-  // proper TOML serialization library (e.g. @iarna/toml or smol-toml).
-  lines.push('[default]');
-  lines.push(`data_env = "${config.default?.data_env ?? 'nadoMainnet'}"`);
-  lines.push(
-    `subaccount_name = "${config.default?.subaccount_name ?? 'default'}"`,
-  );
-  lines.push('');
+  const doc: Record<string, Record<string, string>> = {
+    default: {
+      data_env: config.default?.data_env ?? 'nadoMainnet',
+      subaccount_name: config.default?.subaccount_name ?? 'default',
+    },
+  };
 
   const creds = config.credentials;
   if (creds?.private_key || creds?.subaccount_owner) {
-    lines.push('[credentials]');
-    if (creds.private_key) lines.push(`private_key = "${creds.private_key}"`);
+    const section: Record<string, string> = {};
+    if (creds.private_key) section.private_key = creds.private_key;
     if (creds.subaccount_owner)
-      lines.push(`subaccount_owner = "${creds.subaccount_owner}"`);
-    lines.push('');
+      section.subaccount_owner = creds.subaccount_owner;
+    doc.credentials = section;
   }
 
-  const testnet = creds?.testnet;
-  if (testnet?.private_key || testnet?.subaccount_owner) {
-    lines.push('[credentials.testnet]');
-    if (testnet.private_key)
-      lines.push(`private_key = "${testnet.private_key}"`);
-    if (testnet.subaccount_owner)
-      lines.push(`subaccount_owner = "${testnet.subaccount_owner}"`);
-    lines.push('');
-  }
-
-  fs.writeFileSync(CONFIG_PATH, lines.join('\n') + '\n');
+  fs.writeFileSync(CONFIG_PATH, TOML.stringify(doc));
 }
 
 function resolveDataEnv(flag?: string, env?: string, toml?: string): DataEnv {
@@ -125,24 +104,13 @@ export function loadConfig(flags: CliFlags = {}): CliConfig {
     toml.default?.data_env,
   );
 
-  const isTestnet = dataEnv === 'nadoTestnet';
   const envConfig = getDataEnvConfig(dataEnv);
 
-  const testnetCreds = toml.credentials?.testnet;
-  // NOTE: When dataEnv is 'nadoTestnet', the testnet credentials fall back to
-  // the top-level mainnet credentials if no testnet-specific ones exist.
-  // This could lead to accidentally signing testnet transactions with a
-  // mainnet private key. Intentional? Worth making explicit or disabling fallback.
-  const tomlKey = isTestnet
-    ? (testnetCreds?.private_key ?? toml.credentials?.private_key)
-    : toml.credentials?.private_key;
-  const tomlOwner = isTestnet
-    ? (testnetCreds?.subaccount_owner ?? toml.credentials?.subaccount_owner)
-    : toml.credentials?.subaccount_owner;
-
-  const privateKey = process.env.PRIVATE_KEY ?? tomlKey;
+  const privateKey = process.env.PRIVATE_KEY ?? toml.credentials?.private_key;
   const subaccountOwner =
-    flags.owner ?? process.env.SUBACCOUNT_OWNER ?? tomlOwner;
+    flags.owner ??
+    process.env.SUBACCOUNT_OWNER ??
+    toml.credentials?.subaccount_owner;
   const subaccountName =
     flags.subaccount ??
     process.env.SUBACCOUNT_NAME ??
@@ -168,9 +136,11 @@ function resolveFormat(flag?: string, env?: string): OutputFormat {
   const raw = flag ?? env;
   if (raw === 'json') return 'json';
   if (raw === 'table') return 'table';
-  // NOTE: Any unrecognized value (e.g. NADO_FORMAT=csv) falls through silently
-  // to the TTY auto-detect instead of throwing an error. Consider warning the
-  // user if raw is set but doesn't match 'json' or 'table'.
+  if (raw != null) {
+    console.error(
+      `Warning: unrecognized format "${raw}", falling back to auto-detect.`,
+    );
+  }
   return process.stdout.isTTY ? 'table' : 'json';
 }
 

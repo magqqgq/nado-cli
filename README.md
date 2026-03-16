@@ -62,9 +62,6 @@ subaccount_name = "default"
 [credentials]
 private_key = "0x..."
 subaccount_owner = "0x..."      # only needed when using a linked signer
-
-[credentials.testnet]           # optional override for testnet
-private_key = "0x..."
 ```
 
 ### Environment variables
@@ -128,7 +125,7 @@ nado trade trigger BTC long 0.01 --trigger-price 60000 --trigger-type oracle_pri
 ### Market data
 
 ```bash
-nado market markets                          # List all available markets
+nado market list                             # List all available markets
 nado market price 2                          # BTC-PERP best bid/ask
 nado market prices 2 4 8                     # Multiple markets at once
 nado market orderbook 2 --depth 20           # Orderbook depth
@@ -187,7 +184,7 @@ Shell-specific commands: `help`, `clear`, `exit`/`quit`.
 
 Spot products have even IDs (0, 2, 4…). Perp products have odd IDs (1, 3, 5…). Product 0 is USDT0 (the quote token).
 
-Use `nado market markets` to list all product IDs.
+Use `nado market list` to list all product IDs.
 
 ## Development
 
