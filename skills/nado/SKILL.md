@@ -132,8 +132,6 @@ nado market list       # List all product IDs and names
 
 ## Quick Command Reference
 
-# is it a requirement that we need to list every command? can AI just figure it out?
-
 ### Auth & Configuration
 
 ```bash
