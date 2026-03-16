@@ -1,3 +1,4 @@
+import { Address } from 'viem';
 import type { NadoContext } from '../context.js';
 import { ToolExecutionError } from '../utils/errors.js';
 import { requireSigner } from '../utils/requireSigner.js';
@@ -21,7 +22,7 @@ export async function linkSigner(
     const data = await ctx.client.subaccount.linkSigner({
       subaccountOwner: ctx.subaccountOwner!,
       subaccountName: ctx.subaccountName,
-      signer: args.signer as `0x${string}`,
+      signer: args.signer as Address,
     });
     return { data };
   } catch (err) {
