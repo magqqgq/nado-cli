@@ -1,6 +1,7 @@
 import type { NadoClient } from '@nadohq/client';
 import { ProductEngineType, removeDecimals } from '@nadohq/client';
 import type { IndexerMatchEvent } from '@nadohq/indexer-client';
+import BigNumber from 'bignumber.js';
 
 import type { NadoContext } from '../context.js';
 import { ToolExecutionError } from '../utils/errors.js';
@@ -200,13 +201,13 @@ function sumSnapshotVolume(snapshot: {
     trackedVars: { quoteVolumeCumulative: { toString(): string } };
   }>;
 }): number {
-  let total = 0;
+  let total = new BigNumber(0);
   for (const balance of snapshot.balances) {
-    total +=
-      Math.abs(Number(balance.trackedVars.quoteVolumeCumulative.toString())) /
-      1e18;
+    total = total.plus(
+      new BigNumber(balance.trackedVars.quoteVolumeCumulative.toString()).abs(),
+    );
   }
-  return total;
+  return removeDecimals(total).toNumber();
 }
 
 async function fetchSnapshotVolume(
