@@ -67,6 +67,7 @@ export async function getSubaccountSummary(
     const rows = nonZeroBalances.map((b) => {
       const symbol = symbolByProductId.get(b.productId) ?? '-';
       const isLong = b.amount.isPositive();
+      // removeDecimals for ops like this
       const absAmount = b.amount.abs().dividedBy(1e18);
       const value = absAmount.times(b.oraclePrice);
       return [
@@ -123,6 +124,9 @@ export async function getFeeRates(
 // ---------------------------------------------------------------------------
 
 const PAGE_SIZE = 500;
+// NOTE: MAX_PAGES caps the fetch at 20,000 events. If the user has more history,
+// it is silently truncated with no warning to the user. Consider logging a
+// warning when the page limit is reached so users know the stats are incomplete.
 const MAX_PAGES = 40;
 const SECONDS_PER_DAY = 86_400;
 
@@ -231,6 +235,9 @@ async function fetchSnapshotVolume(
   return currentVolume - historicalVolume;
 }
 
+// NOTE: This rounds to 2 decimal places, which is appropriate for USD display
+// but loses precision for small-cap tokens where amounts might be e.g. 0.00123.
+// Stats like fees or PnL on low-value trades could display as $0.00.
 function round(n: number): number {
   return Math.round(n * 100) / 100;
 }
@@ -266,6 +273,7 @@ function computeStats(
     const ts = Number(event.timestamp);
     if (ts < cutoff) continue;
 
+    // Same as on MCP, these calcs may not be accurate with `Number`
     const quote = Math.abs(Number(event.quoteFilled)) / 1e18;
     const fee = Number(event.totalFee) / 1e18;
     const pnl = Number(event.realizedPnl ?? 0) / 1e18;
@@ -300,6 +308,7 @@ function computeStats(
     dayAgg.set(date, d);
   }
 
+  // Same comment as on MCP server, not sure why we need this, and `quote` includes fee when you probably don't want it to
   const reportedVolume = snapshotVolume != null ? snapshotVolume : totalVolume;
 
   const byMarket: MarketStats[] = [...marketAgg.entries()]

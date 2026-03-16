@@ -119,6 +119,7 @@ function padLeft(str: string, width: number): string {
   return str.padStart(width);
 }
 
+// Why do we need to guess anything if we can just get the market config via a query?
 function guessPriceDecimals(levels: OrderbookLevel[]): number {
   let maxDec = 1;
   for (const l of levels) {

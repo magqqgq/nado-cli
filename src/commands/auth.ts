@@ -224,6 +224,11 @@ async function setInteractive(): Promise<void> {
 
   const currentKey = toml.credentials?.private_key;
   const keyDisplay = currentKey ? 'set — press Enter to keep' : 'not set';
+  // NOTE: `rl` is closed here before `askSecret` so that `setRawMode` can take
+  // over stdin. Afterwards a new `rl2` instance is created for the final prompt.
+  // This split-readline approach is fragile: if `askSecret` throws, `rl2` is
+  // never created or closed. Consider refactoring to use a single readline
+  // instance throughout, or use a dedicated secret-input library.
   rl.close();
   const keyInput = await askSecret(
     `Private key ${chalk.dim(`[${keyDisplay}]`)}: `,
@@ -260,6 +265,10 @@ function askSecret(prompt: string): Promise<string> {
     process.stdout.write(prompt);
     const buf: Buffer[] = [];
     const wasRaw = process.stdin.isRaw;
+    // NOTE: `setRawMode` throws if stdin is not a TTY (e.g. when piping input
+    // or running in CI). There is no guard here, so the process will crash with
+    // an unhandled exception in non-interactive environments. Consider checking
+    // `process.stdin.isTTY` first and falling back to a regular readline prompt.
     process.stdin.setRawMode(true);
     process.stdin.resume();
 
@@ -433,6 +442,11 @@ async function setup1ct(): Promise<void> {
           console.log(chalk.green('  Already linked! ✓'));
           autoLinked = true;
         } else if (
+          // NOTE: After the `===` check above has already excluded the equal case,
+          // the second condition `linked.signer.toLowerCase() !== signerAddress.toLowerCase()`
+          // is always true here (it is the logical complement of the already-handled
+          // branch). The `linked.signer === ZERO_ADDR` sub-condition is therefore
+          // redundant — the block runs regardless. Simplify to a plain `else`.
           linked.signer === ZERO_ADDR ||
           linked.signer.toLowerCase() !== signerAddress.toLowerCase()
         ) {
@@ -462,6 +476,10 @@ async function setup1ct(): Promise<void> {
       const account = privateKeyToAccount(hotPrivateKey as Address);
       signerAddress = account.address;
 
+      // NOTE: The generated private key is printed to stdout (not stderr). This
+      // means it can be captured by shell output redirection, CI log scrapers,
+      // or terminal scrollback. Consider printing it to stderr, or at least
+      // displaying a strong warning that it should be treated as sensitive.
       console.log(
         `\n  Generated hot private key: ${chalk.cyan(hotPrivateKey)}`,
       );

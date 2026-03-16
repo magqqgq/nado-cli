@@ -130,10 +130,13 @@ Spot products have **even** IDs (0, 2, 4…). Perp products have **odd** IDs (1,
 Markets can be referenced by symbol (`BTC`, `ETH`), full name (`BTC-PERP`, `ETH`), or numeric product ID. The `long`/`short` commands auto-resolve to perp markets; `buy`/`sell` auto-resolve to spot markets.
 
 ```bash
+# nit - this reads very weirdly, `nado market list`? 
 nado market markets    # List all product IDs and names
 ```
 
 ## Quick Command Reference
+
+# is it a requirement that we need to list every command? can AI just figure it out?
 
 ### Auth & Configuration
 
@@ -169,6 +172,8 @@ All account commands use your configured wallet. Override with `--owner <address
 nado account summary                         # Balances, health, positions
 nado account positions                       # Open perp positions (cross + isolated)
 nado account orders                          # Open orders across all markets
+# Unclear whether this would return spot or perp?
+# Is AI the primary user of the CLI? if so, taking in product IDs is better than fuzzy matching
 nado account orders BTC ETH                  # Open orders filtered by market
 nado account history --limit 50              # Recent filled/cancelled orders
 nado account history --product-ids BTC,ETH   # Filter history by market
@@ -302,6 +307,8 @@ Example prompt to user:
 > Would you like me to walk you through this?
 
 ## Trigger Types
+
+# Can't AI just figure out possible types?
 
 When placing trigger orders (stop-loss / take-profit), use one of these trigger conditions:
 

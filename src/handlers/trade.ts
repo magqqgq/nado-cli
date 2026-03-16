@@ -75,6 +75,11 @@ export async function placeOrder(
   const orderList = Array.isArray(args.orders) ? args.orders : [args.orders];
 
   try {
+    // NOTE: Market data (priceIncrement, sizeIncrement) is pre-fetched per unique
+    // product to avoid N redundant `getAllMarkets` calls inside `buildEngineOrder`.
+    // However `resolveMarketData` itself still issues an `getAllMarkets` RPC call
+    // on each invocation (no SDK-level cache). A module-level cache similar to
+    // the one in resolveMarket.ts would reduce round trips for batch orders.
     const uniqueProductIds = [...new Set(orderList.map((o) => o.productId))];
     const marketDataMap = new Map(
       await Promise.all(
@@ -601,6 +606,7 @@ export type TriggerType =
 
 export interface PlaceTriggerOrderArgs {
   productId: number;
+  // BalanceSide
   side: 'long' | 'short';
   amount: number;
   price?: number;
@@ -712,8 +718,18 @@ export async function placeTwapOrder(
     );
 
     const perOrderSigned = isLong ? perOrderAmount : perOrderAmount.negated();
+    // NOTE: `totalAmountX18` is derived by multiplying the *rounded* per-order
+    // amount back out, so it may differ from `args.amount` due to rounding.
+    // The summary displays `args.amount` (the user's requested total), but the
+    // protocol receives `totalAmountX18` (the rounded total). For small amounts
+    // with many sub-orders this discrepancy could be meaningful.
     const totalAmountX18 = perOrderSigned.times(numOrders);
 
+    // NOTE: The TWAP long price is set to `refPrice * 1000` as a sentinel "market
+    // buy" value — effectively placing a limit order so far above market that it
+    // fills immediately at whatever the prevailing ask is. For shorts, '0' serves
+    // the same purpose (always below bid). This is intentional protocol-level
+    // behaviour but is non-obvious without a comment.
     const orderPrice = isLong
       ? roundToIncrement(refPrice.times(1000), priceIncrement).toFixed()
       : '0';

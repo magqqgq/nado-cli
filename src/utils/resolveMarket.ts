@@ -95,6 +95,8 @@ export async function getMarkets(
  * Strips a single lowercase wrapper prefix from a token symbol so that
  * "kbtc" -> "btc", "weth" -> "eth", "kpepe" -> "pepe", etc.
  * Returns the original string if it doesn't look like a wrapped symbol.
+ *
+ * Not sure we need this - we should fuzzy match through all `altSearchTerms` + `marketName` + `symbol`.
  */
 function stripWrapperPrefix(sym: string): string {
   if (sym.length > 1 && /^[a-z][A-Za-z]/.test(sym)) {
@@ -180,6 +182,12 @@ export function resolveProduct(
   const best = candidates[0];
   const samePriority = candidates.filter((c) => c.priority === best.priority);
 
+  // NOTE: When `samePriority.length <= 2`, the first candidate is returned
+  // without further disambiguation. The sort above places the PERP before SPOT
+  // on ties, so a 2-match case (one perp, one spot) silently returns the perp.
+  // This is intentional per the JSDoc, but a user typing 'BTC' expecting spot
+  // could be surprised. Consider logging which market was selected when the
+  // result is ambiguous between types.
   if (samePriority.length <= 2) {
     return samePriority[0].market;
   }

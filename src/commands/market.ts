@@ -19,6 +19,8 @@ export function createMarketCommand(): Command {
   market
     .command('price')
     .description('Get best bid/ask for a market')
+    // We never really call a perp ETH-PERP on the FE, the backend returned endpoint uses market names from the old Vertex days and was never changed
+    // We could ask them to change it to ETHUSDT0 etc if we want
     .argument('<market>', 'Symbol, name, or product ID (e.g. BTC, ETH-PERP, 2)')
     .action(async (marketArg: string, _opts: unknown, cmd: Command) => {
       await run(cmd, async (ctx) => {

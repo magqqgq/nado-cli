@@ -109,6 +109,11 @@ export async function transferQuote(
   const to = args.recipientSubaccountName ?? 'default';
 
   try {
+    // NOTE: `addDecimals(args.amount)` is called with no second argument,
+    // so it uses the SDK's default decimal scale (likely 18). USDT0 uses 6
+    // decimals, so if the default is 18 this would send 1e12x the intended
+    // amount. Verify what `addDecimals` defaults to, or pass the explicit
+    // decimals for the quote token (like `depositCollateral` does above).
     const data = await ctx.client.spot.transferQuote({
       subaccountOwner: ctx.subaccountOwner!,
       subaccountName: from,

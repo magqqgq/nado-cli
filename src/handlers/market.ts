@@ -34,6 +34,9 @@ export async function getAllMarkets(
           String(m.productId),
           meta?.marketName ?? '-',
           meta?.symbol ?? '-',
+          // NOTE: Magic number comparison — use `ProductEngineType.PERP` (imported
+          // at the top of this file) instead of `=== 1` for readability and safety
+          // against future enum value changes.
           m.type === 1 ? 'perp' : 'spot',
           m.priceIncrement.toFixed(),
           m.sizeIncrement.toFixed(),
@@ -316,6 +319,10 @@ export async function watchOrderbook(
     price: a.price.toNumber(),
     size: removeDecimals(a.liquidity).toNumber(),
   }));
+  // NOTE: `latestBids` and `latestAsks` are unbounded — as levels are added they
+  // grow without limit. For high-depth books or long-running sessions this could
+  // consume significant memory. Consider capping to `args.depth` levels after
+  // each merge so the arrays stay bounded.
 
   function draw() {
     const output = renderOrderbook(args.marketName, {
@@ -350,6 +357,11 @@ export async function watchOrderbook(
       handle.close();
       resolve();
     };
+    // NOTE: These signal listeners are added to the process but never removed
+    // after resolution. In the interactive shell, calling `market orderbook --watch`
+    // multiple times in one session would accumulate SIGINT/SIGTERM listeners,
+    // eventually triggering Node's MaxListenersExceededWarning. Consider calling
+    // `process.removeListener('SIGINT', onExit)` after the promise resolves.
     process.on('SIGINT', onExit);
     process.on('SIGTERM', onExit);
   });

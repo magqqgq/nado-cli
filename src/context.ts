@@ -39,6 +39,7 @@ export function createNadoContext(config: ServerConfig): NadoContext {
   const rpcUrl = config.rpcUrl ?? chain.rpcUrls.default.http[0];
   const publicClient = createPublicClient({ transport: http(rpcUrl) });
 
+  // nit: private keys are `Hex`, not `Address`
   const account = config.privateKey
     ? privateKeyToAccount(config.privateKey as Address)
     : undefined;

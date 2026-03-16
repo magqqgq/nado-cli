@@ -80,6 +80,11 @@ export function createTradeCommand(): Command {
   trade
     .command('close-all')
     .description('Close all open perp positions')
+    // NOTE: `--side` accepts free-form text with no `.choices(['long', 'short'])`
+    // constraint. An invalid value like `--side both` would pass silently and be
+    // cast to `'long' | 'short' | undefined` without runtime validation.
+    // Consider adding `.choices(['long', 'short'])` via an `addOption(new Option...)`
+    // call to enforce valid values at the CLI layer.
     .option('-s, --side <side>', 'Filter: close only long or short positions')
     .option(
       '--product-ids <ids>',

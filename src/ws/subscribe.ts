@@ -35,6 +35,7 @@ export function subscribeBookDepth(
     streamParams,
   );
 
+  // if we continue to expand this project, we should create a `ReconnectingWebsocket`, and perhaps a singleton connection across the entire cli (if processes can run in background)
   function connect() {
     if (closed) return;
 

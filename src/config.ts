@@ -45,6 +45,7 @@ export interface TomlConfig {
   credentials?: {
     private_key?: string;
     subaccount_owner?: string;
+    // why do we need this to be a separate config?
     testnet?: {
       private_key?: string;
       subaccount_owner?: string;
@@ -60,6 +61,7 @@ export function loadTomlConfig(): TomlConfig {
     const raw = fs.readFileSync(CONFIG_PATH, 'utf-8');
     return TOML.parse(raw) as TomlConfig;
   } catch {
+    // nit: could perhaps log the error
     return {};
   }
 }
@@ -68,6 +70,10 @@ export function saveTomlConfig(config: TomlConfig): void {
   ensureConfigDir();
   const lines: string[] = [];
 
+  // NOTE: This is a manual TOML serializer using string interpolation.
+  // If any value contains a double-quote character (e.g. a subaccount name
+  // like my"name), the resulting file will be invalid TOML. Consider using a
+  // proper TOML serialization library (e.g. @iarna/toml or smol-toml).
   lines.push('[default]');
   lines.push(`data_env = "${config.default?.data_env ?? 'nadoMainnet'}"`);
   lines.push(
@@ -123,6 +129,10 @@ export function loadConfig(flags: CliFlags = {}): CliConfig {
   const envConfig = getDataEnvConfig(dataEnv);
 
   const testnetCreds = toml.credentials?.testnet;
+  // NOTE: When dataEnv is 'nadoTestnet', the testnet credentials fall back to
+  // the top-level mainnet credentials if no testnet-specific ones exist.
+  // This could lead to accidentally signing testnet transactions with a
+  // mainnet private key. Intentional? Worth making explicit or disabling fallback.
   const tomlKey = isTestnet
     ? (testnetCreds?.private_key ?? toml.credentials?.private_key)
     : toml.credentials?.private_key;
@@ -158,6 +168,9 @@ function resolveFormat(flag?: string, env?: string): OutputFormat {
   const raw = flag ?? env;
   if (raw === 'json') return 'json';
   if (raw === 'table') return 'table';
+  // NOTE: Any unrecognized value (e.g. NADO_FORMAT=csv) falls through silently
+  // to the TTY auto-detect instead of throwing an error. Consider warning the
+  // user if raw is set but doesn't match 'json' or 'table'.
   return process.stdout.isTTY ? 'table' : 'json';
 }
 
