@@ -1,8 +1,7 @@
 import type { NadoClient } from '@nadohq/client';
-import {
-  ProductEngineType,
-} from '@nadohq/client';
+import { ProductEngineType, removeDecimals } from '@nadohq/client';
 import type { IndexerMatchEvent } from '@nadohq/indexer-client';
+import BigNumber from 'bignumber.js';
 
 import type { NadoContext } from '../context.js';
 import { ToolExecutionError } from '../utils/errors.js';
@@ -45,8 +44,7 @@ export async function getSubaccountSummary(
     const enrichedIsolated = isolatedPositions.map((pos) => ({
       ...pos,
       baseBalance: {
-        symbol:
-          symbolByProductId.get(pos.baseBalance.productId) ?? undefined,
+        symbol: symbolByProductId.get(pos.baseBalance.productId) ?? undefined,
         ...pos.baseBalance,
       },
     }));
@@ -60,14 +58,20 @@ export async function getSubaccountSummary(
       isolatedPositions: enrichedIsolated,
     };
 
-    const nonZeroBalances = summary.balances.filter(
-      (b) => !b.amount.isZero(),
-    );
-    const headers = ['Product', 'Symbol', 'Type', 'Side', 'Amount', 'Value', 'Oracle Price'];
+    const nonZeroBalances = summary.balances.filter((b) => !b.amount.isZero());
+    const headers = [
+      'Product',
+      'Symbol',
+      'Type',
+      'Side',
+      'Amount',
+      'Value',
+      'Oracle Price',
+    ];
     const rows = nonZeroBalances.map((b) => {
       const symbol = symbolByProductId.get(b.productId) ?? '-';
       const isLong = b.amount.isPositive();
-      const absAmount = b.amount.abs().dividedBy(1e18);
+      const absAmount = removeDecimals(b.amount.abs());
       const value = absAmount.times(b.oraclePrice);
       return [
         String(b.productId),
@@ -157,6 +161,7 @@ async function fetchAllEvents(
   const allEvents: IndexerMatchEvent[] = [];
   let cursor: string | undefined;
 
+  let hitPageLimit = false;
   for (let page = 0; page < MAX_PAGES; page++) {
     const response =
       await client.context.indexerClient.getPaginatedSubaccountMatchEvents({
@@ -176,6 +181,16 @@ async function fetchAllEvents(
     if (oldest <= minTimestamp) break;
     if (!response.meta.hasMore || !response.meta.nextCursor) break;
     cursor = response.meta.nextCursor;
+
+    if (page === MAX_PAGES - 1 && response.meta.hasMore) {
+      hitPageLimit = true;
+    }
+  }
+
+  if (hitPageLimit) {
+    console.error(
+      `Warning: stats are based on the most recent ${allEvents.length.toLocaleString()} events. Older history was truncated.`,
+    );
   }
 
   return allEvents.filter((e) => Number(e.timestamp) >= minTimestamp);
@@ -186,13 +201,13 @@ function sumSnapshotVolume(snapshot: {
     trackedVars: { quoteVolumeCumulative: { toString(): string } };
   }>;
 }): number {
-  let total = 0;
+  let total = new BigNumber(0);
   for (const balance of snapshot.balances) {
-    total +=
-      Math.abs(Number(balance.trackedVars.quoteVolumeCumulative.toString())) /
-      1e18;
+    total = total.plus(
+      new BigNumber(balance.trackedVars.quoteVolumeCumulative.toString()).abs(),
+    );
   }
-  return total;
+  return removeDecimals(total).toNumber();
 }
 
 async function fetchSnapshotVolume(
@@ -232,7 +247,12 @@ async function fetchSnapshotVolume(
 }
 
 function round(n: number): number {
-  return Math.round(n * 100) / 100;
+  const abs = Math.abs(n);
+  if (abs === 0) return 0;
+  if (abs >= 1) return Math.round(n * 100) / 100;
+  const decimals = Math.min(6, Math.max(2, -Math.floor(Math.log10(abs)) + 2));
+  const factor = 10 ** decimals;
+  return Math.round(n * factor) / factor;
 }
 
 function computeStats(
@@ -266,27 +286,28 @@ function computeStats(
     const ts = Number(event.timestamp);
     if (ts < cutoff) continue;
 
-    const quote = Math.abs(Number(event.quoteFilled)) / 1e18;
-    const fee = Number(event.totalFee) / 1e18;
-    const pnl = Number(event.realizedPnl ?? 0) / 1e18;
+    const quoteWithFee = removeDecimals(event.quoteFilled.abs()).toNumber();
+    const fee = removeDecimals(event.totalFee).toNumber();
+    const volume = quoteWithFee - Math.abs(fee);
+    const pnl = removeDecimals(event.realizedPnl ?? 0).toNumber();
     const isTaker = event.isTaker ?? true;
     const pid = event.productId;
 
-    totalVolume += quote;
+    totalVolume += volume;
     totalFees += fee;
     totalPnl += pnl;
     totalTrades += 1;
 
     if (isTaker) {
-      takerVolume += quote;
+      takerVolume += volume;
       takerTrades += 1;
     } else {
-      makerVolume += quote;
+      makerVolume += volume;
       makerTrades += 1;
     }
 
     const m = marketAgg.get(pid) ?? { volume: 0, trades: 0, pnl: 0, fees: 0 };
-    m.volume += quote;
+    m.volume += volume;
     m.trades += 1;
     m.pnl += pnl;
     m.fees += fee;
@@ -294,12 +315,14 @@ function computeStats(
 
     const date = new Date(ts * 1000).toISOString().slice(0, 10);
     const d = dayAgg.get(date) ?? { volume: 0, trades: 0, pnl: 0 };
-    d.volume += quote;
+    d.volume += volume;
     d.trades += 1;
     d.pnl += pnl;
     dayAgg.set(date, d);
   }
 
+  // Prefer on-chain cumulative snapshot volume when available; fall back to
+  // the event-based sum (fee-excluded) for accounts with no snapshot data.
   const reportedVolume = snapshotVolume != null ? snapshotVolume : totalVolume;
 
   const byMarket: MarketStats[] = [...marketAgg.entries()]
@@ -375,9 +398,7 @@ export async function getAccountStats(
       ).catch(() => undefined),
     ]);
 
-    const symbolMap = new Map(
-      markets.map((m) => [m.productId, m.symbol]),
-    );
+    const symbolMap = new Map(markets.map((m) => [m.productId, m.symbol]));
 
     const data = computeStats(events, args.days, symbolMap, snapshotVolume);
 

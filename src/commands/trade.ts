@@ -3,6 +3,7 @@ import chalk from 'chalk';
 import { Argument, Command, Option } from 'commander';
 
 import {
+  cancelAndPlace,
   cancelOrders,
   cancelProductOrders,
   cancelTriggerOrders,
@@ -43,17 +44,10 @@ export function createTradeCommand(): Command {
   trade
     .command('close')
     .description('Close an open position (cross or isolated)')
-    .argument(
-      '<market>',
-      'Symbol, name, or product ID (e.g. BTC, ETH-PERP, 1)',
-    )
+    .argument('<market>', 'Symbol, name, or product ID (e.g. BTC, ETH, 1)')
     .option('--slippage <pct>', 'Slippage tolerance %', '2')
     .action(
-      async (
-        marketArg: string,
-        opts: { slippage: string },
-        cmd: Command,
-      ) => {
+      async (marketArg: string, opts: { slippage: string }, cmd: Command) => {
         await runConfirmed(cmd, async (ctx) => {
           const m = await resolveMarketArg(ctx, marketArg);
           const slippage = parseFloat(opts.slippage);
@@ -80,7 +74,12 @@ export function createTradeCommand(): Command {
   trade
     .command('close-all')
     .description('Close all open perp positions')
-    .option('-s, --side <side>', 'Filter: close only long or short positions')
+    .addOption(
+      new Option(
+        '-s, --side <side>',
+        'Filter: close only long or short positions',
+      ).choices(['long', 'short']),
+    )
     .option(
       '--product-ids <ids>',
       'Filter by markets (comma-separated symbols or IDs)',
@@ -216,8 +215,7 @@ export function createTradeCommand(): Command {
 
           return {
             summary,
-            execute: () =>
-              cancelTriggerOrders(ctx, { productIds, digests }),
+            execute: () => cancelTriggerOrders(ctx, { productIds, digests }),
           };
         });
       },
@@ -248,6 +246,93 @@ export function createTradeCommand(): Command {
         };
       });
     });
+
+  trade
+    .command('cancel-and-place')
+    .description('Atomically cancel orders and place a new one')
+    .argument('<market>', 'Market for the new order')
+    .addArgument(sideArgument())
+    .argument('<amount>', 'Order size in base units')
+    .requiredOption(
+      '--cancel-digests <digests>',
+      'Comma-separated order digests to cancel',
+      splitMarketArgs,
+    )
+    .requiredOption(
+      '--cancel-market <market>',
+      'Market the cancelled orders belong to',
+    )
+    .option('-p, --price <price>', 'Limit price (omit for market order)')
+    .option('-m, --margin <mode>', 'Margin mode: cross or isolated', 'cross')
+    .option('--leverage <leverage>', 'Leverage for isolated margin')
+    .option('--tif <tif>', 'Time in force: gtc, ioc, fok, post_only')
+    .option('--reduce-only', 'Reduce-only order')
+    .option('--slippage <pct>', 'Slippage tolerance %', '2')
+    .action(
+      async (
+        marketArg: string,
+        side: string,
+        amountStr: string,
+        opts: {
+          cancelDigests: string[];
+          cancelMarket: string;
+          price?: string;
+          margin: string;
+          leverage?: string;
+          tif?: string;
+          reduceOnly?: boolean;
+          slippage: string;
+        },
+        cmd: Command,
+      ) => {
+        await runConfirmed(cmd, async (ctx) => {
+          const m = await resolveMarketArg(ctx, marketArg);
+          const cancelM = await resolveMarketArg(ctx, opts.cancelMarket);
+          const amount = parseFloat(amountStr);
+          const price = opts.price ? parseFloat(opts.price) : undefined;
+          const cancelProductIds = opts.cancelDigests.map(
+            () => cancelM.productId,
+          );
+
+          const summary = [
+            '',
+            chalk.bold(
+              `  Cancel ${opts.cancelDigests.length} order(s) on ${cancelM.marketName}`,
+            ),
+            ...opts.cancelDigests.map((d) => chalk.dim(`  • ${d}`)),
+            '',
+            chalk.bold(`  + Place ${side} ${amount} ${m.marketName}`),
+            `  Type:     ${price ? `limit @ $${price}` : 'market'}`,
+            `  Margin:   ${opts.margin}`,
+            opts.leverage ? `  Leverage: ${opts.leverage}x` : null,
+            opts.tif ? `  TIF:      ${opts.tif}` : null,
+            opts.reduceOnly ? '  Reduce:   yes' : null,
+            !price ? `  Slippage: ${opts.slippage}%` : null,
+            '',
+          ]
+            .filter((line): line is string => line != null)
+            .join('\n');
+
+          return {
+            summary,
+            execute: () =>
+              cancelAndPlace(ctx, {
+                cancelProductIds,
+                cancelDigests: opts.cancelDigests,
+                productId: m.productId,
+                side: side as 'long' | 'short',
+                amount,
+                price,
+                marginMode: opts.margin as 'cross' | 'isolated',
+                leverage: opts.leverage ? parseFloat(opts.leverage) : undefined,
+                timeInForce: opts.tif,
+                reduceOnly: opts.reduceOnly ?? false,
+                slippagePct: parseFloat(opts.slippage),
+              }),
+          };
+        });
+      },
+    );
 
   trade
     .command('twap')
@@ -325,7 +410,10 @@ export function createTradeCommand(): Command {
     .option('-m, --margin <mode>', 'Margin mode: cross or isolated', 'cross')
     .option('--leverage <leverage>', 'Leverage for isolated margin')
     .option('--slippage <pct>', 'Slippage tolerance %', '2')
-    .option('--no-reduce-only', 'Allow increasing position (default: reduce-only)')
+    .option(
+      '--no-reduce-only',
+      'Allow increasing position (default: reduce-only)',
+    )
     .action(
       async (
         marketArg: string,
@@ -372,9 +460,7 @@ export function createTradeCommand(): Command {
                 triggerType: opts.triggerType as TriggerType,
                 price,
                 marginMode: opts.margin as 'cross' | 'isolated',
-                leverage: opts.leverage
-                  ? parseFloat(opts.leverage)
-                  : undefined,
+                leverage: opts.leverage ? parseFloat(opts.leverage) : undefined,
                 slippagePct: parseFloat(opts.slippage),
                 reduceOnly: opts.reduceOnly,
               }),
@@ -403,17 +489,10 @@ function addPerpCommand(
   parent
     .command(name)
     .description(`Place a perp ${side} order`)
-    .argument(
-      '<market>',
-      'Symbol, name, or product ID (e.g. BTC, ETH-PERP, 1)',
-    )
+    .argument('<market>', 'Symbol, name, or product ID (e.g. BTC, ETH, 1)')
     .argument('<amount>', 'Order size in base units (e.g. 0.01)')
     .option('-p, --price <price>', 'Limit price (omit for market order)')
-    .option(
-      '-m, --margin <mode>',
-      'Margin mode: cross or isolated',
-      'cross',
-    )
+    .option('-m, --margin <mode>', 'Margin mode: cross or isolated', 'cross')
     .option('--leverage <leverage>', 'Leverage for isolated margin')
     .option('--tif <tif>', 'Time in force: gtc, ioc, fok, post_only')
     .option('--reduce-only', 'Reduce-only order')

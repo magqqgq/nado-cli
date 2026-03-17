@@ -1,7 +1,9 @@
+/* eslint-disable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access */
 import BigNumber from 'bignumber.js';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  _resetMarketDataCache,
   buildEngineOrder,
   buildPriceTriggerOrder,
   calculateTwapExpiration,
@@ -16,8 +18,9 @@ import {
 
 vi.mock('@nadohq/client', async () => {
   const BN = (await import('bignumber.js')).default;
+  const E18 = new BN('1000000000000000000');
   return {
-    addDecimals: (v: number) => BigInt(Math.round(v * 1e18)),
+    addDecimals: (v: unknown) => new BN(String(v)).times(E18),
     toBigDecimal: (v: bigint | number) => new BN(v.toString()),
     getOrderNonce: () => '0xdeadbeef',
     packOrderAppendix: (opts: Record<string, unknown>) => {
@@ -188,7 +191,9 @@ describe('calculateTwapExpiration', () => {
 const AMOUNT_0_01_X18 = '10000000000000000';
 
 describe('buildEngineOrder', () => {
-  it('builds a market long order (ioc, bid + slippage)', async () => {
+  beforeEach(() => _resetMarketDataCache());
+
+  it('builds a market long order (ioc, ask + slippage)', async () => {
     const client = mockClient(50000, 50100);
     const result = await buildEngineOrder({
       client,
@@ -199,11 +204,11 @@ describe('buildEngineOrder', () => {
       reduceOnly: false,
     });
 
-    // bid 50000 * 1.02 = 51000, rounded to 0.1 increment = "51000"
+    // ask 50100 * 1.02 = 51102, rounded to 0.1 increment = "51102"
     expect(result).toEqual({
       productId: 1,
       order: {
-        price: '51000',
+        price: '51102',
         amount: AMOUNT_0_01_X18,
         expiration: expect.any(Number),
         nonce: '0xdeadbeef',
@@ -212,7 +217,7 @@ describe('buildEngineOrder', () => {
     });
   });
 
-  it('builds a market short order (ioc, ask - slippage)', async () => {
+  it('builds a market short order (ioc, bid - slippage)', async () => {
     const client = mockClient(50000, 50100);
     const result = await buildEngineOrder({
       client,
@@ -223,11 +228,11 @@ describe('buildEngineOrder', () => {
       reduceOnly: false,
     });
 
-    // ask 50100 * 0.98 = 49098, rounded to 0.1 = "49098"
+    // bid 50000 * 0.98 = 49000, rounded to 0.1 = "49000"
     expect(result).toEqual({
       productId: 1,
       order: {
-        price: '49098',
+        price: '49000',
         amount: `-${AMOUNT_0_01_X18}`,
         expiration: expect.any(Number),
         nonce: '0xdeadbeef',
@@ -284,8 +289,8 @@ describe('buildEngineOrder', () => {
     });
   });
 
-  it('throws when bid is zero for a long market order', async () => {
-    const client = mockClient(0, 50100);
+  it('throws when ask is zero for a long market order', async () => {
+    const client = mockClient(50000, 0);
     await expect(
       buildEngineOrder({
         client,
@@ -294,11 +299,11 @@ describe('buildEngineOrder', () => {
         orderExecutionType: 'ioc',
         reduceOnly: false,
       }),
-    ).rejects.toThrow('No bid price');
+    ).rejects.toThrow('No ask price');
   });
 
-  it('throws when ask is zero for a short market order', async () => {
-    const client = mockClient(50000, 0);
+  it('throws when bid is zero for a short market order', async () => {
+    const client = mockClient(0, 50100);
     await expect(
       buildEngineOrder({
         client,
@@ -307,7 +312,7 @@ describe('buildEngineOrder', () => {
         orderExecutionType: 'ioc',
         reduceOnly: false,
       }),
-    ).rejects.toThrow('No ask price');
+    ).rejects.toThrow('No bid price');
   });
 
   it('throws for unknown product when no marketData provided', async () => {
@@ -345,7 +350,9 @@ describe('buildEngineOrder', () => {
 // ---------------------------------------------------------------------------
 
 describe('buildPriceTriggerOrder', () => {
-  it('builds a stop-market long trigger (ioc, bid + slippage, reduceOnly)', async () => {
+  beforeEach(() => _resetMarketDataCache());
+
+  it('builds a stop-market long trigger (ioc, ask + slippage, reduceOnly)', async () => {
     const client = mockClient(50000, 50100);
     const result = await buildPriceTriggerOrder({
       client,
@@ -355,11 +362,11 @@ describe('buildPriceTriggerOrder', () => {
       reduceOnly: true,
     });
 
-    // no price -> market order uses bid * (1 + slippage) = 51000
+    // no price -> market order uses ask * (1 + slippage) = 50100 * 1.02 = 51102
     expect(result).toEqual({
       productId: 1,
       order: {
-        price: '51000',
+        price: '51102',
         amount: AMOUNT_0_01_X18,
         expiration: expect.any(Number),
         nonce: '0xdeadbeef',
@@ -405,7 +412,7 @@ describe('buildPriceTriggerOrder', () => {
     expect(result).toEqual({
       productId: 1,
       order: {
-        price: '51000',
+        price: '51102',
         amount: AMOUNT_0_01_X18,
         expiration: expect.any(Number),
         nonce: '0xdeadbeef',

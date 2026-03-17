@@ -43,6 +43,7 @@ export default tseslint.config(
       'node_modules/',
       'dist/',
       'tsup.config.ts',
+      'vitest.config.ts',
       '.lintstagedrc.js',
       'eslint.config.js',
     ],

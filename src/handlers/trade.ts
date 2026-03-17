@@ -1,3 +1,4 @@
+import type { BalanceSide, BalanceWithProduct } from '@nadohq/client';
 import {
   addDecimals,
   getOrderNonce,
@@ -6,12 +7,11 @@ import {
   removeDecimals,
   toBigDecimal,
 } from '@nadohq/client';
-import type { BalanceWithProduct } from '@nadohq/client';
 import BigNumber from 'bignumber.js';
 
 import chalk from 'chalk';
 
-import type { NadoContext, NadoContextWithSigner } from '../context.js';
+import type { NadoContext } from '../context.js';
 import { ToolExecutionError } from '../utils/errors.js';
 import { fmtProductIds } from '../utils/formatting.js';
 import {
@@ -50,7 +50,7 @@ function warnOnCancelFailure(label: string) {
 
 export interface PlaceOrderSingle {
   productId: number;
-  side: 'long' | 'short';
+  side: BalanceSide;
   amount: number;
   price?: number;
   marginMode?: 'cross' | 'isolated';
@@ -108,7 +108,7 @@ export async function placeOrder(
         return {
           ...orderParams,
           order: {
-            subaccountOwner: (ctx as NadoContextWithSigner).subaccountOwner,
+            subaccountOwner: ctx.subaccountOwner,
             subaccountName: ctx.subaccountName,
             ...orderParams.order,
           },
@@ -124,6 +124,74 @@ export async function placeOrder(
     throw new ToolExecutionError(
       'place_order',
       `Failed to place ${orderList.length} order(s)`,
+      err,
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// cancel_and_place
+// ---------------------------------------------------------------------------
+
+export interface CancelAndPlaceArgs {
+  cancelProductIds: number[];
+  cancelDigests: string[];
+  productId: number;
+  side: BalanceSide;
+  amount: number;
+  price?: number;
+  marginMode?: 'cross' | 'isolated';
+  leverage?: number;
+  timeInForce?: string;
+  reduceOnly?: boolean;
+  slippagePct?: number;
+}
+
+export async function cancelAndPlace(
+  ctx: NadoContext,
+  args: CancelAndPlaceArgs,
+): Promise<CommandResult> {
+  requireSigner('cancel_and_place', ctx);
+
+  try {
+    const isMarketOrder = args.price == null;
+    const executionType = isMarketOrder
+      ? 'ioc'
+      : toExecutionType(args.timeInForce ?? 'gtc');
+
+    const orderParams = await buildEngineOrder({
+      client: ctx.client,
+      productId: args.productId,
+      amount: args.side === 'short' ? -args.amount : args.amount,
+      price: args.price,
+      slippagePct: args.slippagePct ?? DEFAULT_SLIPPAGE_PCT,
+      orderExecutionType: executionType,
+      reduceOnly: args.reduceOnly ?? false,
+      marginMode: args.marginMode ?? 'cross',
+      leverage: args.leverage,
+    });
+
+    const data = await ctx.client.market.cancelAndPlace({
+      cancelOrders: {
+        subaccountOwner: ctx.subaccountOwner,
+        subaccountName: ctx.subaccountName,
+        productIds: args.cancelProductIds,
+        digests: args.cancelDigests,
+      },
+      placeOrder: {
+        ...orderParams,
+        order: {
+          subaccountOwner: ctx.subaccountOwner,
+          subaccountName: ctx.subaccountName,
+          ...orderParams.order,
+        },
+      },
+    });
+    return { data };
+  } catch (err) {
+    throw new ToolExecutionError(
+      'cancel_and_place',
+      'Failed to cancel and place order. Verify the digests are valid using "nado account orders".',
       err,
     );
   }
@@ -150,14 +218,14 @@ export async function closePosition(
     await Promise.all([
       ctx.client.market
         .cancelProductOrders({
-          subaccountOwner: ctx.subaccountOwner!,
+          subaccountOwner: ctx.subaccountOwner,
           subaccountName: ctx.subaccountName,
           productIds: [args.productId],
         })
         .catch(warnOnCancelFailure('cancel open orders')),
       ctx.client.market
         .cancelTriggerProductOrders({
-          subaccountOwner: ctx.subaccountOwner!,
+          subaccountOwner: ctx.subaccountOwner,
           subaccountName: ctx.subaccountName,
           productIds: [args.productId],
         })
@@ -167,21 +235,19 @@ export async function closePosition(
     // 2. Query positions + market data
     const [summary, isolatedPositions, allMarkets] = await Promise.all([
       ctx.client.subaccount.getSubaccountSummary({
-        subaccountOwner: ctx.subaccountOwner!,
+        subaccountOwner: ctx.subaccountOwner,
         subaccountName: ctx.subaccountName,
       }),
       ctx.client.subaccount
         .getIsolatedPositions({
-          subaccountOwner: ctx.subaccountOwner!,
+          subaccountOwner: ctx.subaccountOwner,
           subaccountName: ctx.subaccountName,
         })
         .catch(() => []),
       ctx.client.market.getAllMarkets(),
     ]);
 
-    const marketByProductId = new Map(
-      allMarkets.map((m) => [m.productId, m]),
-    );
+    const marketByProductId = new Map(allMarkets.map((m) => [m.productId, m]));
 
     const crossBalance = summary.balances.find(
       (b) =>
@@ -203,16 +269,14 @@ export async function closePosition(
     }
 
     // 3. Build close order using oracle price (like e2e cleanup)
-    const balance = hasCrossPosition
-      ? crossBalance
-      : isolatedPos!.baseBalance;
+    const balance = hasCrossPosition ? crossBalance : isolatedPos!.baseBalance;
     const marginMode = hasCrossPosition ? 'cross' : 'isolated';
     const orderParams = buildCloseOrderFromBalance(
-      balance as BalanceWithProduct,
+      balance,
       marketByProductId,
       slippagePct,
       marginMode,
-      ctx.subaccountOwner!,
+      ctx.subaccountOwner,
       ctx.subaccountName,
     );
 
@@ -261,22 +325,19 @@ export async function closeAllPositions(
     // 1. Query positions + market data
     const [summary, isolatedPositions, allMarkets] = await Promise.all([
       ctx.client.subaccount.getSubaccountSummary({
-        subaccountOwner: ctx.subaccountOwner!,
+        subaccountOwner: ctx.subaccountOwner,
         subaccountName: ctx.subaccountName,
       }),
       ctx.client.subaccount
         .getIsolatedPositions({
-          subaccountOwner: ctx.subaccountOwner!,
+          subaccountOwner: ctx.subaccountOwner,
           subaccountName: ctx.subaccountName,
         })
         .catch(() => []),
       ctx.client.market.getAllMarkets(),
     ]);
 
-    const matchesFilter = (
-      productId: number,
-      isPositive: boolean,
-    ): boolean => {
+    const matchesFilter = (productId: number, isPositive: boolean): boolean => {
       if (args.productIds && !args.productIds.includes(productId)) return false;
       if (args.side === 'long' && !isPositive) return false;
       if (args.side === 'short' && isPositive) return false;
@@ -315,14 +376,14 @@ export async function closeAllPositions(
     await Promise.all([
       ctx.client.market
         .cancelProductOrders({
-          subaccountOwner: ctx.subaccountOwner!,
+          subaccountOwner: ctx.subaccountOwner,
           subaccountName: ctx.subaccountName,
           productIds: affectedProductIds,
         })
         .catch(warnOnCancelFailure('cancel open orders')),
       ctx.client.market
         .cancelTriggerProductOrders({
-          subaccountOwner: ctx.subaccountOwner!,
+          subaccountOwner: ctx.subaccountOwner,
           subaccountName: ctx.subaccountName,
           productIds: affectedProductIds,
         })
@@ -330,18 +391,16 @@ export async function closeAllPositions(
     ]);
 
     // 3. Build close orders using oracle prices
-    const marketByProductId = new Map(
-      allMarkets.map((m) => [m.productId, m]),
-    );
+    const marketByProductId = new Map(allMarkets.map((m) => [m.productId, m]));
 
     const closeOrders = [
       ...crossPositions.map((b) =>
         buildCloseOrderFromBalance(
-          b as BalanceWithProduct,
+          b,
           marketByProductId,
           slippagePct,
           'cross',
-          ctx.subaccountOwner!,
+          ctx.subaccountOwner,
           ctx.subaccountName,
         ),
       ),
@@ -351,7 +410,7 @@ export async function closeAllPositions(
           marketByProductId,
           slippagePct,
           'isolated',
-          ctx.subaccountOwner!,
+          ctx.subaccountOwner,
           ctx.subaccountName,
         ),
       ),
@@ -403,7 +462,10 @@ export async function closeAllPositions(
  */
 function buildCloseOrderFromBalance(
   balance: BalanceWithProduct,
-  marketByProductId: Map<number, { priceIncrement: BigNumber; sizeIncrement: BigNumber }>,
+  marketByProductId: Map<
+    number,
+    { priceIncrement: BigNumber; sizeIncrement: BigNumber }
+  >,
   slippagePct: number,
   marginMode: 'cross' | 'isolated',
   subaccountOwner: string,
@@ -480,7 +542,7 @@ export async function cancelOrders(
 
   try {
     const data = await ctx.client.market.cancelOrders({
-      subaccountOwner: ctx.subaccountOwner!,
+      subaccountOwner: ctx.subaccountOwner,
       subaccountName: ctx.subaccountName,
       productIds: args.productIds,
       digests: args.digests,
@@ -511,7 +573,7 @@ export async function cancelProductOrders(
 
   try {
     const data = await ctx.client.market.cancelProductOrders({
-      subaccountOwner: ctx.subaccountOwner!,
+      subaccountOwner: ctx.subaccountOwner,
       subaccountName: ctx.subaccountName,
       productIds: args.productIds,
     });
@@ -542,7 +604,7 @@ export async function cancelTriggerOrders(
 
   try {
     const data = await ctx.client.market.cancelTriggerOrders({
-      subaccountOwner: ctx.subaccountOwner!,
+      subaccountOwner: ctx.subaccountOwner,
       subaccountName: ctx.subaccountName,
       productIds: args.productIds,
       digests: args.digests,
@@ -573,7 +635,7 @@ export async function cancelTriggerProductOrders(
 
   try {
     const data = await ctx.client.market.cancelTriggerProductOrders({
-      subaccountOwner: ctx.subaccountOwner!,
+      subaccountOwner: ctx.subaccountOwner,
       subaccountName: ctx.subaccountName,
       productIds: args.productIds,
     });
@@ -601,7 +663,7 @@ export type TriggerType =
 
 export interface PlaceTriggerOrderArgs {
   productId: number;
-  side: 'long' | 'short';
+  side: BalanceSide;
   amount: number;
   price?: number;
   triggerPrice: number;
@@ -634,7 +696,7 @@ export async function placeTriggerOrder(
     const data = await ctx.client.market.placeTriggerOrder({
       productId: orderParams.productId,
       order: {
-        subaccountOwner: ctx.subaccountOwner!,
+        subaccountOwner: ctx.subaccountOwner,
         subaccountName: ctx.subaccountName,
         ...orderParams.order,
       },
@@ -663,7 +725,7 @@ export async function placeTriggerOrder(
 
 export interface PlaceTwapOrderArgs {
   productId: number;
-  side: 'long' | 'short';
+  side: BalanceSide;
   amount: number;
   intervalSeconds?: number;
   durationMinutes: number;
@@ -707,13 +769,15 @@ export async function placeTwapOrder(
     }
 
     const perOrderAmount = roundToIncrement(
-      toBigDecimal(addDecimals(args.amount / numOrders)),
+      addDecimals(toBigDecimal(args.amount / numOrders)),
       sizeIncrement,
     );
 
     const perOrderSigned = isLong ? perOrderAmount : perOrderAmount.negated();
     const totalAmountX18 = perOrderSigned.times(numOrders);
 
+    // Sentinel prices that guarantee immediate fill: longs use a price far
+    // above market (refPrice * 1000), shorts use 0.
     const orderPrice = isLong
       ? roundToIncrement(refPrice.times(1000), priceIncrement).toFixed()
       : '0';
@@ -731,7 +795,7 @@ export async function placeTwapOrder(
     });
 
     const order = {
-      subaccountOwner: ctx.subaccountOwner!,
+      subaccountOwner: ctx.subaccountOwner,
       subaccountName: ctx.subaccountName,
       price: orderPrice,
       amount: totalAmountX18.toFixed(0),
@@ -760,10 +824,9 @@ export async function placeTwapOrder(
         summary: {
           side: args.side,
           productId: args.productId,
-          totalAmount: args.amount,
-          perOrderAmount: perOrderAmount
-            .dividedBy(toBigDecimal(10).pow(18))
-            .toFixed(),
+          requestedAmount: args.amount,
+          actualAmount: removeDecimals(totalAmountX18.abs()).toFixed(),
+          perOrderAmount: removeDecimals(perOrderAmount).toFixed(),
           numOrders,
           intervalSeconds,
           totalDuration: `${args.durationMinutes} minutes`,

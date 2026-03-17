@@ -95,6 +95,8 @@ export async function getMarkets(
  * Strips a single lowercase wrapper prefix from a token symbol so that
  * "kbtc" -> "btc", "weth" -> "eth", "kpepe" -> "pepe", etc.
  * Returns the original string if it doesn't look like a wrapped symbol.
+ *
+ * Not sure we need this - we should fuzzy match through all `altSearchTerms` + `marketName` + `symbol`.
  */
 function stripWrapperPrefix(sym: string): string {
   if (sym.length > 1 && /^[a-z][A-Za-z]/.test(sym)) {
@@ -130,7 +132,7 @@ export function resolveProduct(
     const found = markets.find((m) => m.productId === id);
     if (!found) {
       throw new Error(
-        `No market with product ID ${id}. Run "nado market markets" to list available markets.`,
+        `No market with product ID ${id}. Run "nado market list" to list available markets.`,
       );
     }
     if (typeFilter != null && found.type !== typeFilter) {
@@ -141,7 +143,8 @@ export function resolveProduct(
     return found;
   }
 
-  const filtered = typeFilter != null ? markets.filter((m) => m.type === typeFilter) : markets;
+  const filtered =
+    typeFilter != null ? markets.filter((m) => m.type === typeFilter) : markets;
   const q = trimmed.toLowerCase();
 
   const candidates: { market: Market; priority: number }[] = [];
@@ -165,7 +168,7 @@ export function resolveProduct(
   if (candidates.length === 0) {
     const suffix = typeLabel ? ` ${typeLabel}` : '';
     throw new Error(
-      `Unknown${suffix} market "${input}". Run "nado market markets" to list available markets.`,
+      `Unknown${suffix} market "${input}". Run "nado market list" to list available markets.`,
     );
   }
 
@@ -180,6 +183,12 @@ export function resolveProduct(
   const best = candidates[0];
   const samePriority = candidates.filter((c) => c.priority === best.priority);
 
+  // NOTE: When `samePriority.length <= 2`, the first candidate is returned
+  // without further disambiguation. The sort above places the PERP before SPOT
+  // on ties, so a 2-match case (one perp, one spot) silently returns the perp.
+  // This is intentional per the JSDoc, but a user typing 'BTC' expecting spot
+  // could be surprised. Consider logging which market was selected when the
+  // result is ambiguous between types.
   if (samePriority.length <= 2) {
     return samePriority[0].market;
   }
@@ -188,6 +197,56 @@ export function resolveProduct(
     .map((c) => `${c.market.marketName} (${c.market.productId})`)
     .join(', ');
   throw new Error(`Ambiguous market "${input}". Matches: ${names}`);
+}
+
+/**
+ * Like `resolveProduct` but returns *all* matching markets instead of picking
+ * one. Useful for commands like `account orders` where `BTC` should match both
+ * the spot and perp product.
+ */
+export function resolveAllProducts(markets: Market[], input: string): Market[] {
+  const trimmed = input.trim();
+
+  if (/^\d+$/.test(trimmed)) {
+    const id = parseInt(trimmed, 10);
+    const found = markets.find((m) => m.productId === id);
+    if (!found) {
+      throw new Error(
+        `No market with product ID ${id}. Run "nado market list" to list available markets.`,
+      );
+    }
+    return [found];
+  }
+
+  const q = trimmed.toLowerCase();
+  const candidates: { market: Market; priority: number }[] = [];
+
+  for (const m of markets) {
+    const sym = m.symbol.toLowerCase();
+    const name = m.marketName.toLowerCase();
+    const alts = m.altSearchTerms.map((a) => a.toLowerCase());
+
+    if (sym === q || name === q) {
+      candidates.push({ market: m, priority: 0 });
+    } else if (alts.includes(q)) {
+      candidates.push({ market: m, priority: 1 });
+    } else if (sym.startsWith(q) || name.startsWith(q)) {
+      candidates.push({ market: m, priority: 2 });
+    } else if (stripWrapperPrefix(sym) === q) {
+      candidates.push({ market: m, priority: 3 });
+    }
+  }
+
+  if (candidates.length === 0) {
+    throw new Error(
+      `Unknown market "${input}". Run "nado market list" to list available markets.`,
+    );
+  }
+
+  const bestPriority = Math.min(...candidates.map((c) => c.priority));
+  return candidates
+    .filter((c) => c.priority === bestPriority)
+    .map((c) => c.market);
 }
 
 export async function getTokenDecimals(

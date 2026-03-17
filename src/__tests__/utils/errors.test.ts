@@ -1,9 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import {
-  formatError,
-  ToolExecutionError,
-} from '../../utils/errors.js';
+import { formatError, ToolExecutionError } from '../../utils/errors.js';
 
 describe('ToolExecutionError', () => {
   it('includes the tool name in the message', () => {

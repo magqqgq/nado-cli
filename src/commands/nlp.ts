@@ -38,7 +38,7 @@ export function createNlpCommand(): Command {
     .description('Deposit USDT0 into the NLP vault to mint NLP tokens')
     .argument('<amount>', 'Amount of USDT0 to deposit')
     .action(async (amountStr: string, _opts: unknown, cmd: Command) => {
-      await runConfirmed(cmd, async (ctx) => {
+      await runConfirmed(cmd, (ctx) => {
         const amount = parseFloat(amountStr);
 
         const summary = [
@@ -60,7 +60,7 @@ export function createNlpCommand(): Command {
     .description('Burn NLP tokens to withdraw USDT0 from the vault')
     .argument('<amount>', 'Amount of NLP tokens to burn')
     .action(async (amountStr: string, _opts: unknown, cmd: Command) => {
-      await runConfirmed(cmd, async (ctx) => {
+      await runConfirmed(cmd, (ctx) => {
         const amount = parseFloat(amountStr);
 
         const summary = [

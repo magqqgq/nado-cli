@@ -14,6 +14,7 @@ export function getSharedReadline(): readline.Interface | null {
   return sharedReadline;
 }
 
+// Is there no lib for building cli's?
 /**
  * Prompts the user for y/n confirmation in the terminal.
  * Returns true if the user confirms, false otherwise.

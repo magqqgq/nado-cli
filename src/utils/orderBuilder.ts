@@ -24,7 +24,10 @@ export function toExecutionType(tif: string): OrderExecutionType {
 
 export const DEFAULT_SLIPPAGE_PCT = 2;
 
-export function roundToIncrement(value: BigNumber, increment: BigNumber): BigNumber {
+export function roundToIncrement(
+  value: BigNumber,
+  increment: BigNumber,
+): BigNumber {
   if (increment.isZero()) return value;
   return value
     .dividedBy(increment)
@@ -48,12 +51,23 @@ export interface MarketData {
   sizeIncrement: BigNumber;
 }
 
+let allMarketsCache:
+  | Awaited<ReturnType<NadoClient['market']['getAllMarkets']>>
+  | undefined;
+
+/** @internal Exposed for testing only. */
+export function _resetMarketDataCache(): void {
+  allMarketsCache = undefined;
+}
+
 export async function resolveMarketData(
   client: NadoClient,
   productId: number,
 ): Promise<MarketData> {
-  const allMarkets = await client.market.getAllMarkets();
-  const market = allMarkets.find((m) => m.productId === productId);
+  if (!allMarketsCache) {
+    allMarketsCache = await client.market.getAllMarkets();
+  }
+  const market = allMarketsCache.find((m) => m.productId === productId);
   if (!market) {
     throw new Error(
       `Unknown product ${productId}. Use get_all_markets to find valid product IDs.`,
@@ -76,7 +90,7 @@ function resolveAmount(
 ): ResolvedAmount {
   const isLong = amount > 0;
   const absAmountX18 = roundToIncrement(
-    toBigDecimal(addDecimals(Math.abs(amount))),
+    addDecimals(toBigDecimal(Math.abs(amount))),
     sizeIncrement,
   );
   const signedAmountX18 = isLong ? absAmountX18 : absAmountX18.negated();
@@ -99,26 +113,26 @@ async function resolvePrice(
   const slippageFrac = slippagePct / 100;
 
   if (isLong) {
-    const bidPrice = marketPrice.bid;
-    if (bidPrice.lte(0)) {
+    const askPrice = marketPrice.ask;
+    if (askPrice.lte(0)) {
       throw new Error(
-        `No bid price available for product ${productId}. Cannot place market buy order.`,
+        `No ask price available for product ${productId}. Cannot place market buy order.`,
       );
     }
     return roundToIncrement(
-      bidPrice.times(1 + slippageFrac),
+      askPrice.times(1 + slippageFrac),
       priceIncrement,
     ).toFixed();
   }
 
-  const askPrice = marketPrice.ask;
-  if (askPrice.lte(0)) {
+  const bidPrice = marketPrice.bid;
+  if (bidPrice.lte(0)) {
     throw new Error(
-      `No ask price available for product ${productId}. Cannot place market sell order.`,
+      `No bid price available for product ${productId}. Cannot place market sell order.`,
     );
   }
   return roundToIncrement(
-    askPrice.times(1 - slippageFrac),
+    bidPrice.times(1 - slippageFrac),
     priceIncrement,
   ).toFixed();
 }
@@ -136,7 +150,9 @@ function resolveIsolatedMargin(
     throw new Error('leverage is required when marginMode is "isolated".');
   }
   return {
-    margin: addDecimals(Math.abs((amount * Number(resolvedPrice)) / leverage)),
+    margin: addDecimals(
+      toBigDecimal(Math.abs(amount)).times(resolvedPrice).dividedBy(leverage),
+    ),
   };
 }
 
@@ -151,7 +167,7 @@ export interface BuildEngineOrderInput {
   reduceOnly: boolean;
   marginMode?: 'cross' | 'isolated';
   leverage?: number;
-  /** Pre-resolved market data to avoid redundant getAllMarkets calls. */
+  /** Pre-resolved market data to skip the module-level cache lookup. */
   marketData?: MarketData;
 }
 
@@ -172,8 +188,8 @@ export async function buildEngineOrder(
   } = input;
 
   const isLong = amount > 0;
-  const { priceIncrement, sizeIncrement } = marketData ??
-    await resolveMarketData(client, productId);
+  const { priceIncrement, sizeIncrement } =
+    marketData ?? (await resolveMarketData(client, productId));
   const { signedAmountX18 } = resolveAmount(amount, sizeIncrement);
   const resolvedPrice = await resolvePrice(
     client,
@@ -202,6 +218,8 @@ export async function buildEngineOrder(
     order: {
       price: resolvedPrice,
       amount: signedAmountX18.toFixed(0),
+      // Milliseconds — always in the past when interpreted as unix seconds,
+      // so the engine treats it as a non-expiring order.
       expiration: Date.now(),
       nonce: getOrderNonce(),
       appendix,
@@ -239,8 +257,8 @@ export async function buildPriceTriggerOrder(
   } = input;
 
   const isLong = amount > 0;
-  const { priceIncrement, sizeIncrement } = marketData ??
-    await resolveMarketData(client, productId);
+  const { priceIncrement, sizeIncrement } =
+    marketData ?? (await resolveMarketData(client, productId));
   const { signedAmountX18 } = resolveAmount(amount, sizeIncrement);
   const resolvedPrice = await resolvePrice(
     client,
@@ -272,6 +290,7 @@ export async function buildPriceTriggerOrder(
     order: {
       price: resolvedPrice,
       amount: signedAmountX18.toFixed(0),
+      // Non-expiring: see comment in buildEngineOrder.
       expiration: Date.now(),
       nonce: getOrderNonce(),
       appendix,

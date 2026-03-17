@@ -1,18 +1,19 @@
 import chalk from 'chalk';
 import type { Command } from 'commander';
 
+import { type ProductEngineType } from '@nadohq/client';
 import { loadConfig, type CliConfig } from '../config.js';
 import { createNadoContext, type NadoContext } from '../context.js';
 import type { CommandResult } from '../handlers/types.js';
 import { render } from '../output/index.js';
 import { confirm } from '../utils/confirm.js';
 import { formatError } from '../utils/errors.js';
-import { type ProductEngineType } from '@nadohq/client';
 
 import {
   getMarkets,
-  type Market,
+  resolveAllProducts,
   resolveProduct,
+  type Market,
 } from '../utils/resolveMarket.js';
 
 /**
@@ -46,10 +47,9 @@ export async function runConfirmed(
   prepare: (
     ctx: NadoContext,
     config: CliConfig,
-  ) => Promise<{
-    summary: string;
-    execute: () => Promise<CommandResult>;
-  }>,
+  ) =>
+    | Promise<{ summary: string; execute: () => Promise<CommandResult> }>
+    | { summary: string; execute: () => Promise<CommandResult> },
 ): Promise<void> {
   try {
     const flags = command.optsWithGlobals();
@@ -134,6 +134,29 @@ export async function resolveMarketArgs(
 ): Promise<Market[]> {
   const markets = await getMarkets(ctx.dataEnv, ctx.chainEnv);
   return inputs.map((input) => resolveProduct(markets, input, typeFilter));
+}
+
+/**
+ * Resolve multiple market identifiers, returning *all* matching markets per
+ * input (e.g. "BTC" → both the spot and perp product). Useful for queries
+ * where narrowing to a single type would silently hide results.
+ */
+export async function resolveMarketArgsAll(
+  ctx: NadoContext,
+  inputs: string[],
+): Promise<Market[]> {
+  const markets = await getMarkets(ctx.dataEnv, ctx.chainEnv);
+  const seen = new Set<number>();
+  const result: Market[] = [];
+  for (const input of inputs) {
+    for (const m of resolveAllProducts(markets, input)) {
+      if (!seen.has(m.productId)) {
+        seen.add(m.productId);
+        result.push(m);
+      }
+    }
+  }
+  return result;
 }
 
 /**

@@ -10,6 +10,7 @@ import {
   http,
   isAddress,
   type Address,
+  type Hex,
 } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 
@@ -40,7 +41,7 @@ export function createNadoContext(config: ServerConfig): NadoContext {
   const publicClient = createPublicClient({ transport: http(rpcUrl) });
 
   const account = config.privateKey
-    ? privateKeyToAccount(config.privateKey as Address)
+    ? privateKeyToAccount(config.privateKey as Hex)
     : undefined;
 
   const walletClient = account

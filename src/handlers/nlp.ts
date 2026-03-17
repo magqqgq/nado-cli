@@ -9,9 +9,7 @@ import type { CommandResult } from './types.js';
 // get_nlp_pool_info
 // ---------------------------------------------------------------------------
 
-export async function getNlpPoolInfo(
-  ctx: NadoContext,
-): Promise<CommandResult> {
+export async function getNlpPoolInfo(ctx: NadoContext): Promise<CommandResult> {
   try {
     const data = await ctx.client.context.engineClient.getNlpPoolInfo();
     return { data };
@@ -99,7 +97,7 @@ export async function mintNlp(
 
   try {
     const data = await ctx.client.spot.mintNlp({
-      subaccountOwner: ctx.subaccountOwner!,
+      subaccountOwner: ctx.subaccountOwner,
       subaccountName: ctx.subaccountName,
       quoteAmount: addDecimals(args.quoteAmount),
       spotLeverage: args.spotLeverage,
@@ -130,7 +128,7 @@ export async function burnNlp(
 
   try {
     const data = await ctx.client.spot.burnNlp({
-      subaccountOwner: ctx.subaccountOwner!,
+      subaccountOwner: ctx.subaccountOwner,
       subaccountName: ctx.subaccountName,
       nlpAmount: addDecimals(args.nlpAmount),
     });
