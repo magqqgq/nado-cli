@@ -130,6 +130,74 @@ export async function placeOrder(
 }
 
 // ---------------------------------------------------------------------------
+// cancel_and_place
+// ---------------------------------------------------------------------------
+
+export interface CancelAndPlaceArgs {
+  cancelProductIds: number[];
+  cancelDigests: string[];
+  productId: number;
+  side: BalanceSide;
+  amount: number;
+  price?: number;
+  marginMode?: 'cross' | 'isolated';
+  leverage?: number;
+  timeInForce?: string;
+  reduceOnly?: boolean;
+  slippagePct?: number;
+}
+
+export async function cancelAndPlace(
+  ctx: NadoContext,
+  args: CancelAndPlaceArgs,
+): Promise<CommandResult> {
+  requireSigner('cancel_and_place', ctx);
+
+  try {
+    const isMarketOrder = args.price == null;
+    const executionType = isMarketOrder
+      ? 'ioc'
+      : toExecutionType(args.timeInForce ?? 'gtc');
+
+    const orderParams = await buildEngineOrder({
+      client: ctx.client,
+      productId: args.productId,
+      amount: args.side === 'short' ? -args.amount : args.amount,
+      price: args.price,
+      slippagePct: args.slippagePct ?? DEFAULT_SLIPPAGE_PCT,
+      orderExecutionType: executionType,
+      reduceOnly: args.reduceOnly ?? false,
+      marginMode: args.marginMode ?? 'cross',
+      leverage: args.leverage,
+    });
+
+    const data = await ctx.client.market.cancelAndPlace({
+      cancelOrders: {
+        subaccountOwner: (ctx as NadoContextWithSigner).subaccountOwner,
+        subaccountName: ctx.subaccountName,
+        productIds: args.cancelProductIds,
+        digests: args.cancelDigests,
+      },
+      placeOrder: {
+        ...orderParams,
+        order: {
+          subaccountOwner: (ctx as NadoContextWithSigner).subaccountOwner,
+          subaccountName: ctx.subaccountName,
+          ...orderParams.order,
+        },
+      },
+    });
+    return { data };
+  } catch (err) {
+    throw new ToolExecutionError(
+      'cancel_and_place',
+      'Failed to cancel and place order. Verify the digests are valid using "nado account orders".',
+      err,
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
 // close_position
 // ---------------------------------------------------------------------------
 
@@ -701,7 +769,7 @@ export async function placeTwapOrder(
     }
 
     const perOrderAmount = roundToIncrement(
-      toBigDecimal(addDecimals(args.amount / numOrders)),
+      addDecimals(toBigDecimal(args.amount / numOrders)),
       sizeIncrement,
     );
 

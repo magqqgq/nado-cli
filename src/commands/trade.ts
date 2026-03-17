@@ -3,6 +3,7 @@ import chalk from 'chalk';
 import { Argument, Command, Option } from 'commander';
 
 import {
+  cancelAndPlace,
   cancelOrders,
   cancelProductOrders,
   cancelTriggerOrders,
@@ -245,6 +246,95 @@ export function createTradeCommand(): Command {
         };
       });
     });
+
+  trade
+    .command('cancel-and-place')
+    .description('Atomically cancel orders and place a new one')
+    .argument('<market>', 'Market for the new order')
+    .addArgument(sideArgument())
+    .argument('<amount>', 'Order size in base units')
+    .requiredOption(
+      '--cancel-digests <digests>',
+      'Comma-separated order digests to cancel',
+      splitMarketArgs,
+    )
+    .requiredOption(
+      '--cancel-market <market>',
+      'Market the cancelled orders belong to',
+    )
+    .option('-p, --price <price>', 'Limit price (omit for market order)')
+    .option('-m, --margin <mode>', 'Margin mode: cross or isolated', 'cross')
+    .option('--leverage <leverage>', 'Leverage for isolated margin')
+    .option('--tif <tif>', 'Time in force: gtc, ioc, fok, post_only')
+    .option('--reduce-only', 'Reduce-only order')
+    .option('--slippage <pct>', 'Slippage tolerance %', '2')
+    .action(
+      async (
+        marketArg: string,
+        side: string,
+        amountStr: string,
+        opts: {
+          cancelDigests: string[];
+          cancelMarket: string;
+          price?: string;
+          margin: string;
+          leverage?: string;
+          tif?: string;
+          reduceOnly?: boolean;
+          slippage: string;
+        },
+        cmd: Command,
+      ) => {
+        await runConfirmed(cmd, async (ctx) => {
+          const m = await resolveMarketArg(ctx, marketArg);
+          const cancelM = await resolveMarketArg(ctx, opts.cancelMarket);
+          const amount = parseFloat(amountStr);
+          const price = opts.price ? parseFloat(opts.price) : undefined;
+          const cancelProductIds = opts.cancelDigests.map(
+            () => cancelM.productId,
+          );
+
+          const summary = [
+            '',
+            chalk.bold(
+              `  Cancel ${opts.cancelDigests.length} order(s) on ${cancelM.marketName}`,
+            ),
+            ...opts.cancelDigests.map((d) => chalk.dim(`  • ${d}`)),
+            '',
+            chalk.bold(`  + Place ${side} ${amount} ${m.marketName}`),
+            `  Type:     ${price ? `limit @ $${price}` : 'market'}`,
+            `  Margin:   ${opts.margin}`,
+            opts.leverage ? `  Leverage: ${opts.leverage}x` : null,
+            opts.tif ? `  TIF:      ${opts.tif}` : null,
+            opts.reduceOnly ? '  Reduce:   yes' : null,
+            !price ? `  Slippage: ${opts.slippage}%` : null,
+            '',
+          ]
+            .filter((line): line is string => line != null)
+            .join('\n');
+
+          return {
+            summary,
+            execute: () =>
+              cancelAndPlace(ctx, {
+                cancelProductIds,
+                cancelDigests: opts.cancelDigests,
+                productId: m.productId,
+                side: side as 'long' | 'short',
+                amount,
+                price,
+                marginMode: opts.margin as 'cross' | 'isolated',
+                leverage: opts.leverage
+                  ? parseFloat(opts.leverage)
+                  : undefined,
+                timeInForce: opts.tif,
+                reduceOnly: opts.reduceOnly ?? false,
+                slippagePct: parseFloat(opts.slippage),
+              }),
+          };
+        });
+      },
+    );
 
   trade
     .command('twap')

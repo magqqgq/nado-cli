@@ -90,7 +90,7 @@ function resolveAmount(
 ): ResolvedAmount {
   const isLong = amount > 0;
   const absAmountX18 = roundToIncrement(
-    toBigDecimal(addDecimals(Math.abs(amount))),
+    addDecimals(toBigDecimal(Math.abs(amount))),
     sizeIncrement,
   );
   const signedAmountX18 = isLong ? absAmountX18 : absAmountX18.negated();
@@ -149,9 +149,10 @@ function resolveIsolatedMargin(
   if (leverage == null) {
     throw new Error('leverage is required when marginMode is "isolated".');
   }
-  const notional = new BigNumber(Math.abs(amount)).times(resolvedPrice);
   return {
-    margin: addDecimals(notional.div(leverage).toNumber()),
+    margin: addDecimals(
+      toBigDecimal(Math.abs(amount)).times(resolvedPrice).dividedBy(leverage),
+    ),
   };
 }
 

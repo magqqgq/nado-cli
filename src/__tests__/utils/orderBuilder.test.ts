@@ -17,8 +17,9 @@ import {
 
 vi.mock('@nadohq/client', async () => {
   const BN = (await import('bignumber.js')).default;
+  const E18 = new BN('1000000000000000000');
   return {
-    addDecimals: (v: number) => BigInt(Math.round(v * 1e18)),
+    addDecimals: (v: unknown) => new BN(String(v)).times(E18),
     toBigDecimal: (v: bigint | number) => new BN(v.toString()),
     getOrderNonce: () => '0xdeadbeef',
     packOrderAppendix: (opts: Record<string, unknown>) => {
