@@ -1,5 +1,5 @@
 import BigNumber from 'bignumber.js';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   _resetMarketDataCache,
