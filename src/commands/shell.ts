@@ -52,7 +52,9 @@ async function startShell(program: Command): Promise<void> {
   setSharedReadline(rl);
 
   console.log(
-    chalk.dim('Nado interactive shell. Type "help" for commands, "exit" to quit.'),
+    chalk.dim(
+      'Nado interactive shell. Type "help" for commands, "exit" to quit.',
+    ),
   );
   rl.prompt();
 
@@ -152,8 +154,7 @@ function loadHistory(): string[] {
 function saveHistory(rl: readline.Interface): void {
   try {
     ensureConfigDir();
-    const history =
-      (rl as unknown as { history: string[] }).history ?? [];
+    const history = (rl as unknown as { history: string[] }).history ?? [];
     const lines = history.slice(0, MAX_HISTORY).reverse();
     fs.writeFileSync(HISTORY_FILE, lines.join('\n') + '\n');
   } catch {

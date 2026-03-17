@@ -20,7 +20,7 @@ export async function linkSigner(
 
   try {
     const data = await ctx.client.subaccount.linkSigner({
-      subaccountOwner: ctx.subaccountOwner!,
+      subaccountOwner: ctx.subaccountOwner,
       subaccountName: ctx.subaccountName,
       signer: args.signer as Address,
     });

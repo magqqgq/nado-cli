@@ -41,12 +41,17 @@ export function subscribeBookDepth(
 
   ws.onMessage((raw) => {
     try {
-      const data = JSON.parse(raw.toString()) as
+      const text = Buffer.isBuffer(raw)
+        ? raw.toString('utf-8')
+        : Array.isArray(raw)
+          ? Buffer.concat(raw).toString('utf-8')
+          : Buffer.from(raw).toString('utf-8');
+      const data = JSON.parse(text) as
         | EngineServerSubscriptionEvent
         | { id: number; status: string };
 
       if ('type' in data && data.type === 'book_depth') {
-        onEvent(data as EngineServerSubscriptionBookDepthEvent);
+        onEvent(data);
       }
     } catch {
       // ignore malformed messages

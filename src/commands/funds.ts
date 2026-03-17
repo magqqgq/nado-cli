@@ -20,12 +20,8 @@ export function createFundsCommand(): Command {
     .argument('<amount>', 'Amount to deposit (e.g. 100 for 100 USDT0)')
     .option('--product-id <id>', 'Spot product ID (0 = USDT0)', '0')
     .action(
-      async (
-        amountStr: string,
-        opts: { productId: string },
-        cmd: Command,
-      ) => {
-        await runConfirmed(cmd, async (ctx) => {
+      async (amountStr: string, opts: { productId: string }, cmd: Command) => {
+        await runConfirmed(cmd, (ctx) => {
           const amount = parseFloat(amountStr);
           const productId = parseInt(opts.productId, 10);
 
@@ -50,12 +46,8 @@ export function createFundsCommand(): Command {
     .argument('<amount>', 'Amount to withdraw (e.g. 100 for 100 USDT0)')
     .option('--product-id <id>', 'Spot product ID (0 = USDT0)', '0')
     .action(
-      async (
-        amountStr: string,
-        opts: { productId: string },
-        cmd: Command,
-      ) => {
-        await runConfirmed(cmd, async (ctx) => {
+      async (amountStr: string, opts: { productId: string }, cmd: Command) => {
+        await runConfirmed(cmd, (ctx) => {
           const amount = parseFloat(amountStr);
           const productId = parseInt(opts.productId, 10);
 
@@ -112,10 +104,13 @@ export function createFundsCommand(): Command {
             if (others.length === 1) {
               to = others[0].subaccountName;
             } else {
-              to = await select('Select destination subaccount:', others.map((s) => ({
-                label: s.subaccountName,
-                value: s.subaccountName,
-              })));
+              to = await select(
+                'Select destination subaccount:',
+                others.map((s) => ({
+                  label: s.subaccountName,
+                  value: s.subaccountName,
+                })),
+              );
             }
           }
 

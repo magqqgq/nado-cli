@@ -1,10 +1,10 @@
 import {
+  nowInSeconds,
   ProductEngineType,
   removeDecimals,
+  toBigDecimal,
   toPrintableObject,
   type BigDecimalish,
-  toBigDecimal,
-  nowInSeconds,
 } from '@nadohq/client';
 import chalk from 'chalk';
 import { Command } from 'commander';
@@ -72,7 +72,9 @@ export function createAccountCommand(): Command {
         const owner = requireOwner(config);
 
         const metaMarkets = await getMarkets(ctx.dataEnv, ctx.chainEnv);
-        const nameById = new Map(metaMarkets.map((m) => [m.productId, m.marketName]));
+        const nameById = new Map(
+          metaMarkets.map((m) => [m.productId, m.marketName]),
+        );
 
         const [summary, isolated, snapshotResp] = await Promise.all([
           ctx.client.subaccount.getSubaccountSummary({
@@ -119,7 +121,10 @@ export function createAccountCommand(): Command {
         }
 
         // Fetch market prices (bid/ask) for exit price estimation
-        const exitPriceByProduct = new Map<number, { bid?: BigDecimalish; ask?: BigDecimalish }>();
+        const exitPriceByProduct = new Map<
+          number,
+          { bid?: BigDecimalish; ask?: BigDecimalish }
+        >();
         if (perpIds.length > 0) {
           const pricesResp = await ctx.client.market.getLatestMarketPrices({
             productIds: perpIds,
@@ -136,9 +141,11 @@ export function createAccountCommand(): Command {
           const crossPerps = summary.balances.filter(
             (b) => b.type === ProductEngineType.PERP && !b.amount.isZero(),
           );
-          console.log(renderJson({
-            data: { crossPositions: crossPerps, isolatedPositions: isolated },
-          }));
+          console.log(
+            renderJson({
+              data: { crossPositions: crossPerps, isolatedPositions: isolated },
+            }),
+          );
           return;
         }
 
@@ -146,13 +153,29 @@ export function createAccountCommand(): Command {
 
         for (const b of summary.balances) {
           if (b.type !== ProductEngineType.PERP || b.amount.isZero()) continue;
-          rows.push(buildPositionRow(b, nameById, netEntryByProduct, exitPriceByProduct, 'cross'));
+          rows.push(
+            buildPositionRow(
+              b,
+              nameById,
+              netEntryByProduct,
+              exitPriceByProduct,
+              'cross',
+            ),
+          );
         }
 
         for (const iso of isolated) {
           const b = iso.baseBalance;
           if (b.amount.isZero()) continue;
-          rows.push(buildPositionRow(b, nameById, netEntryByProduct, exitPriceByProduct, 'isolated'));
+          rows.push(
+            buildPositionRow(
+              b,
+              nameById,
+              netEntryByProduct,
+              exitPriceByProduct,
+              'isolated',
+            ),
+          );
         }
 
         if (rows.length === 0) {
@@ -164,7 +187,16 @@ export function createAccountCommand(): Command {
         console.log(
           renderTable({
             data: null,
-            headers: ['Market', 'Side', 'Size', 'Notional', 'Entry', 'Mark', 'Est. PnL', 'Mode'],
+            headers: [
+              'Market',
+              'Side',
+              'Size',
+              'Notional',
+              'Entry',
+              'Mark',
+              'Est. PnL',
+              'Mode',
+            ],
             rows,
           }),
         );
@@ -178,7 +210,10 @@ export function createAccountCommand(): Command {
   account
     .command('orders')
     .description('List open orders (all markets or filtered)')
-    .argument('[markets...]', 'Optional: symbols, names, or product IDs to filter')
+    .argument(
+      '[markets...]',
+      'Optional: symbols, names, or product IDs to filter',
+    )
     .action(async (marketArgs: string[], _opts: unknown, cmd: Command) => {
       await run(cmd, async (ctx, config) => {
         const owner = requireOwner(config);
@@ -187,7 +222,9 @@ export function createAccountCommand(): Command {
         let nameById: Map<number, string>;
 
         const metaMarkets = await getMarkets(ctx.dataEnv, ctx.chainEnv);
-        const metaNameById = new Map(metaMarkets.map((m) => [m.productId, m.marketName]));
+        const metaNameById = new Map(
+          metaMarkets.map((m) => [m.productId, m.marketName]),
+        );
 
         if (marketArgs.length > 0) {
           const resolved = await resolveMarketArgsAll(ctx, marketArgs);
@@ -204,7 +241,10 @@ export function createAccountCommand(): Command {
         // Some products (e.g. NLP pool token) exist on the engine but have no
         // orderbook. When querying all markets, batch into chunks and silently
         // skip products that the engine rejects.
-        const allProductOrders: Array<{ productId: number; orders: unknown[] }> = [];
+        const allProductOrders: Array<{
+          productId: number;
+          orders: unknown[];
+        }> = [];
 
         const BATCH_SIZE = 10;
         for (let i = 0; i < productIds.length; i += BATCH_SIZE) {
@@ -228,7 +268,10 @@ export function createAccountCommand(): Command {
                   productIds: [pid],
                 });
                 const sp = toPrintableObject(single.data) as {
-                  productOrders: Array<{ productId: number; orders: unknown[] }>;
+                  productOrders: Array<{
+                    productId: number;
+                    orders: unknown[];
+                  }>;
                 };
                 allProductOrders.push(...(sp.productOrders ?? []));
               } catch {
@@ -238,7 +281,9 @@ export function createAccountCommand(): Command {
           }
         }
 
-        const result: CommandResult = { data: { productOrders: allProductOrders } };
+        const result: CommandResult = {
+          data: { productOrders: allProductOrders },
+        };
 
         const rows: string[][] = [];
         for (const po of allProductOrders as Array<{
@@ -279,7 +324,15 @@ export function createAccountCommand(): Command {
           return result;
         }
 
-        result.headers = ['Market', 'Side', 'Price', 'Total', 'Unfilled', 'Placed', 'Digest'];
+        result.headers = [
+          'Market',
+          'Side',
+          'Price',
+          'Total',
+          'Unfilled',
+          'Placed',
+          'Digest',
+        ];
         result.rows = rows;
         return result;
       });
@@ -295,14 +348,13 @@ export function createAccountCommand(): Command {
       splitMarketArgs,
     )
     .action(
-      async (
-        opts: { limit: string; productIds?: string[] },
-        cmd: Command,
-      ) => {
+      async (opts: { limit: string; productIds?: string[] }, cmd: Command) => {
         await run(cmd, async (ctx, config) => {
           const owner = requireOwner(config);
           const productIds = opts.productIds
-            ? (await resolveMarketArgs(ctx, opts.productIds)).map((m) => m.productId)
+            ? (await resolveMarketArgs(ctx, opts.productIds)).map(
+                (m) => m.productId,
+              )
             : undefined;
           return getHistoricalOrders(ctx, {
             subaccountOwner: owner,
@@ -337,14 +389,13 @@ export function createAccountCommand(): Command {
       splitMarketArgs,
     )
     .action(
-      async (
-        opts: { days: string; productIds?: string[] },
-        cmd: Command,
-      ) => {
+      async (opts: { days: string; productIds?: string[] }, cmd: Command) => {
         await run(cmd, async (ctx, config) => {
           const owner = requireOwner(config);
           const productIds = opts.productIds
-            ? (await resolveMarketArgs(ctx, opts.productIds)).map((m) => m.productId)
+            ? (await resolveMarketArgs(ctx, opts.productIds)).map(
+                (m) => m.productId,
+              )
             : undefined;
           return getAccountStats(ctx, {
             subaccountOwner: owner,

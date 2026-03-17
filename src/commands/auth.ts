@@ -80,7 +80,7 @@ export function createAuthCommand(): Command {
       `Signer address to link (use ${ZERO_ADDR} to revoke)`,
     )
     .action(async (address: string, _opts: unknown, cmd: Command) => {
-      await runConfirmed(cmd, async (ctx) => {
+      await runConfirmed(cmd, (ctx) => {
         const isRevoke = address === ZERO_ADDR;
 
         const summary = [
@@ -418,7 +418,7 @@ async function setup1ct(): Promise<void> {
           await client.subaccount.linkSigner({
             subaccountOwner: owner,
             subaccountName,
-            signer: signerBytes32 as Address,
+            signer: signerBytes32,
           });
           console.log(chalk.green('  Signer linked! ✓'));
           autoLinked = true;

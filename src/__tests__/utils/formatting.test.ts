@@ -1,10 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import {
-  fmtNumber,
-  fmtProductIds,
-  fmtUsd,
-} from '../../utils/formatting.js';
+import { fmtNumber, fmtProductIds, fmtUsd } from '../../utils/formatting.js';
 
 describe('fmtNumber', () => {
   it('formats a positive number with default 2 decimals', () => {

@@ -11,7 +11,7 @@ import BigNumber from 'bignumber.js';
 
 import chalk from 'chalk';
 
-import type { NadoContext, NadoContextWithSigner } from '../context.js';
+import type { NadoContext } from '../context.js';
 import { ToolExecutionError } from '../utils/errors.js';
 import { fmtProductIds } from '../utils/formatting.js';
 import {
@@ -108,7 +108,7 @@ export async function placeOrder(
         return {
           ...orderParams,
           order: {
-            subaccountOwner: (ctx as NadoContextWithSigner).subaccountOwner,
+            subaccountOwner: ctx.subaccountOwner,
             subaccountName: ctx.subaccountName,
             ...orderParams.order,
           },
@@ -173,7 +173,7 @@ export async function cancelAndPlace(
 
     const data = await ctx.client.market.cancelAndPlace({
       cancelOrders: {
-        subaccountOwner: (ctx as NadoContextWithSigner).subaccountOwner,
+        subaccountOwner: ctx.subaccountOwner,
         subaccountName: ctx.subaccountName,
         productIds: args.cancelProductIds,
         digests: args.cancelDigests,
@@ -181,7 +181,7 @@ export async function cancelAndPlace(
       placeOrder: {
         ...orderParams,
         order: {
-          subaccountOwner: (ctx as NadoContextWithSigner).subaccountOwner,
+          subaccountOwner: ctx.subaccountOwner,
           subaccountName: ctx.subaccountName,
           ...orderParams.order,
         },
@@ -218,14 +218,14 @@ export async function closePosition(
     await Promise.all([
       ctx.client.market
         .cancelProductOrders({
-          subaccountOwner: ctx.subaccountOwner!,
+          subaccountOwner: ctx.subaccountOwner,
           subaccountName: ctx.subaccountName,
           productIds: [args.productId],
         })
         .catch(warnOnCancelFailure('cancel open orders')),
       ctx.client.market
         .cancelTriggerProductOrders({
-          subaccountOwner: ctx.subaccountOwner!,
+          subaccountOwner: ctx.subaccountOwner,
           subaccountName: ctx.subaccountName,
           productIds: [args.productId],
         })
@@ -235,12 +235,12 @@ export async function closePosition(
     // 2. Query positions + market data
     const [summary, isolatedPositions, allMarkets] = await Promise.all([
       ctx.client.subaccount.getSubaccountSummary({
-        subaccountOwner: ctx.subaccountOwner!,
+        subaccountOwner: ctx.subaccountOwner,
         subaccountName: ctx.subaccountName,
       }),
       ctx.client.subaccount
         .getIsolatedPositions({
-          subaccountOwner: ctx.subaccountOwner!,
+          subaccountOwner: ctx.subaccountOwner,
           subaccountName: ctx.subaccountName,
         })
         .catch(() => []),
@@ -272,11 +272,11 @@ export async function closePosition(
     const balance = hasCrossPosition ? crossBalance : isolatedPos!.baseBalance;
     const marginMode = hasCrossPosition ? 'cross' : 'isolated';
     const orderParams = buildCloseOrderFromBalance(
-      balance as BalanceWithProduct,
+      balance,
       marketByProductId,
       slippagePct,
       marginMode,
-      ctx.subaccountOwner!,
+      ctx.subaccountOwner,
       ctx.subaccountName,
     );
 
@@ -325,12 +325,12 @@ export async function closeAllPositions(
     // 1. Query positions + market data
     const [summary, isolatedPositions, allMarkets] = await Promise.all([
       ctx.client.subaccount.getSubaccountSummary({
-        subaccountOwner: ctx.subaccountOwner!,
+        subaccountOwner: ctx.subaccountOwner,
         subaccountName: ctx.subaccountName,
       }),
       ctx.client.subaccount
         .getIsolatedPositions({
-          subaccountOwner: ctx.subaccountOwner!,
+          subaccountOwner: ctx.subaccountOwner,
           subaccountName: ctx.subaccountName,
         })
         .catch(() => []),
@@ -376,14 +376,14 @@ export async function closeAllPositions(
     await Promise.all([
       ctx.client.market
         .cancelProductOrders({
-          subaccountOwner: ctx.subaccountOwner!,
+          subaccountOwner: ctx.subaccountOwner,
           subaccountName: ctx.subaccountName,
           productIds: affectedProductIds,
         })
         .catch(warnOnCancelFailure('cancel open orders')),
       ctx.client.market
         .cancelTriggerProductOrders({
-          subaccountOwner: ctx.subaccountOwner!,
+          subaccountOwner: ctx.subaccountOwner,
           subaccountName: ctx.subaccountName,
           productIds: affectedProductIds,
         })
@@ -396,11 +396,11 @@ export async function closeAllPositions(
     const closeOrders = [
       ...crossPositions.map((b) =>
         buildCloseOrderFromBalance(
-          b as BalanceWithProduct,
+          b,
           marketByProductId,
           slippagePct,
           'cross',
-          ctx.subaccountOwner!,
+          ctx.subaccountOwner,
           ctx.subaccountName,
         ),
       ),
@@ -410,7 +410,7 @@ export async function closeAllPositions(
           marketByProductId,
           slippagePct,
           'isolated',
-          ctx.subaccountOwner!,
+          ctx.subaccountOwner,
           ctx.subaccountName,
         ),
       ),
@@ -542,7 +542,7 @@ export async function cancelOrders(
 
   try {
     const data = await ctx.client.market.cancelOrders({
-      subaccountOwner: ctx.subaccountOwner!,
+      subaccountOwner: ctx.subaccountOwner,
       subaccountName: ctx.subaccountName,
       productIds: args.productIds,
       digests: args.digests,
@@ -573,7 +573,7 @@ export async function cancelProductOrders(
 
   try {
     const data = await ctx.client.market.cancelProductOrders({
-      subaccountOwner: ctx.subaccountOwner!,
+      subaccountOwner: ctx.subaccountOwner,
       subaccountName: ctx.subaccountName,
       productIds: args.productIds,
     });
@@ -604,7 +604,7 @@ export async function cancelTriggerOrders(
 
   try {
     const data = await ctx.client.market.cancelTriggerOrders({
-      subaccountOwner: ctx.subaccountOwner!,
+      subaccountOwner: ctx.subaccountOwner,
       subaccountName: ctx.subaccountName,
       productIds: args.productIds,
       digests: args.digests,
@@ -635,7 +635,7 @@ export async function cancelTriggerProductOrders(
 
   try {
     const data = await ctx.client.market.cancelTriggerProductOrders({
-      subaccountOwner: ctx.subaccountOwner!,
+      subaccountOwner: ctx.subaccountOwner,
       subaccountName: ctx.subaccountName,
       productIds: args.productIds,
     });
@@ -696,7 +696,7 @@ export async function placeTriggerOrder(
     const data = await ctx.client.market.placeTriggerOrder({
       productId: orderParams.productId,
       order: {
-        subaccountOwner: ctx.subaccountOwner!,
+        subaccountOwner: ctx.subaccountOwner,
         subaccountName: ctx.subaccountName,
         ...orderParams.order,
       },
@@ -795,7 +795,7 @@ export async function placeTwapOrder(
     });
 
     const order = {
-      subaccountOwner: ctx.subaccountOwner!,
+      subaccountOwner: ctx.subaccountOwner,
       subaccountName: ctx.subaccountName,
       price: orderPrice,
       amount: totalAmountX18.toFixed(0),

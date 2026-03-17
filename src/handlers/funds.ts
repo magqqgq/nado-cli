@@ -73,7 +73,7 @@ export async function withdrawCollateral(
     );
 
     const data = await ctx.client.spot.withdraw({
-      subaccountOwner: ctx.subaccountOwner!,
+      subaccountOwner: ctx.subaccountOwner,
       subaccountName: ctx.subaccountName,
       productId: args.productId,
       amount: addDecimals(args.amount, decimals),
@@ -110,7 +110,7 @@ export async function transferQuote(
 
   try {
     const data = await ctx.client.spot.transferQuote({
-      subaccountOwner: ctx.subaccountOwner!,
+      subaccountOwner: ctx.subaccountOwner,
       subaccountName: from,
       recipientSubaccountName: to,
       amount: addDecimals(args.amount),

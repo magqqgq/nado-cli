@@ -71,9 +71,7 @@ function renderObjectAsTable(data: Record<string, unknown>): string {
       if (Array.isArray(value)) {
         if (value.length === 0) {
           table.push({ [chalk.cyan(key)]: chalk.dim('[]') });
-        } else if (
-          value.every((v) => typeof v !== 'object' || v === null)
-        ) {
+        } else if (value.every((v) => typeof v !== 'object' || v === null)) {
           table.push({
             [chalk.cyan(key)]: value.map((v) => fmtCell(v)).join(', '),
           });
@@ -128,5 +126,7 @@ function fmtCompact(value: unknown): string {
 function fmtCell(value: unknown): string {
   if (value === null || value === undefined) return chalk.dim('-');
   if (typeof value === 'number') return value.toLocaleString('en-US');
-  return String(value);
+  if (typeof value === 'string') return value;
+  if (typeof value === 'object') return JSON.stringify(value);
+  return String(value as boolean | bigint | symbol);
 }

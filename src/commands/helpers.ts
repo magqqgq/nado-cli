@@ -1,19 +1,19 @@
 import chalk from 'chalk';
 import type { Command } from 'commander';
 
+import { type ProductEngineType } from '@nadohq/client';
 import { loadConfig, type CliConfig } from '../config.js';
 import { createNadoContext, type NadoContext } from '../context.js';
 import type { CommandResult } from '../handlers/types.js';
 import { render } from '../output/index.js';
 import { confirm } from '../utils/confirm.js';
 import { formatError } from '../utils/errors.js';
-import { type ProductEngineType } from '@nadohq/client';
 
 import {
   getMarkets,
-  type Market,
   resolveAllProducts,
   resolveProduct,
+  type Market,
 } from '../utils/resolveMarket.js';
 
 /**
@@ -47,10 +47,9 @@ export async function runConfirmed(
   prepare: (
     ctx: NadoContext,
     config: CliConfig,
-  ) => Promise<{
-    summary: string;
-    execute: () => Promise<CommandResult>;
-  }>,
+  ) =>
+    | Promise<{ summary: string; execute: () => Promise<CommandResult> }>
+    | { summary: string; execute: () => Promise<CommandResult> },
 ): Promise<void> {
   try {
     const flags = command.optsWithGlobals();

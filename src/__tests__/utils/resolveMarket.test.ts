@@ -153,31 +153,19 @@ describe('resolveProduct', () => {
 
   describe('with typeFilter', () => {
     it('resolves kBTC to spot when filtered to SPOT', () => {
-      const result = resolveProduct(
-        MARKETS,
-        'kBTC',
-        ProductEngineType.SPOT,
-      );
+      const result = resolveProduct(MARKETS, 'kBTC', ProductEngineType.SPOT);
       expect(result.productId).toBe(1);
       expect(result.type).toBe(ProductEngineType.SPOT);
     });
 
     it('resolves BTC to perp when filtered to PERP', () => {
-      const result = resolveProduct(
-        MARKETS,
-        'BTC',
-        ProductEngineType.PERP,
-      );
+      const result = resolveProduct(MARKETS, 'BTC', ProductEngineType.PERP);
       expect(result.productId).toBe(2);
       expect(result.type).toBe(ProductEngineType.PERP);
     });
 
     it('resolves wETH to spot when filtered to SPOT', () => {
-      const result = resolveProduct(
-        MARKETS,
-        'wETH',
-        ProductEngineType.SPOT,
-      );
+      const result = resolveProduct(MARKETS, 'wETH', ProductEngineType.SPOT);
       expect(result.productId).toBe(3);
       expect(result.type).toBe(ProductEngineType.SPOT);
     });
@@ -204,11 +192,7 @@ describe('resolveProduct', () => {
     });
 
     it('allows numeric ID when type matches', () => {
-      const result = resolveProduct(
-        MARKETS,
-        '3',
-        ProductEngineType.SPOT,
-      );
+      const result = resolveProduct(MARKETS, '3', ProductEngineType.SPOT);
       expect(result.productId).toBe(3);
       expect(result.symbol).toBe('wETH');
     });
@@ -216,21 +200,13 @@ describe('resolveProduct', () => {
 
   describe('stripped wrapper prefix', () => {
     it('resolves "btc" to kBTC spot via stripped prefix', () => {
-      const result = resolveProduct(
-        MARKETS,
-        'btc',
-        ProductEngineType.SPOT,
-      );
+      const result = resolveProduct(MARKETS, 'btc', ProductEngineType.SPOT);
       expect(result.productId).toBe(1);
       expect(result.symbol).toBe('kBTC');
     });
 
     it('resolves "eth" to wETH spot via stripped prefix', () => {
-      const result = resolveProduct(
-        MARKETS,
-        'eth',
-        ProductEngineType.SPOT,
-      );
+      const result = resolveProduct(MARKETS, 'eth', ProductEngineType.SPOT);
       expect(result.productId).toBe(3);
       expect(result.symbol).toBe('wETH');
     });

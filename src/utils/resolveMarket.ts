@@ -143,7 +143,8 @@ export function resolveProduct(
     return found;
   }
 
-  const filtered = typeFilter != null ? markets.filter((m) => m.type === typeFilter) : markets;
+  const filtered =
+    typeFilter != null ? markets.filter((m) => m.type === typeFilter) : markets;
   const q = trimmed.toLowerCase();
 
   const candidates: { market: Market; priority: number }[] = [];
@@ -203,10 +204,7 @@ export function resolveProduct(
  * one. Useful for commands like `account orders` where `BTC` should match both
  * the spot and perp product.
  */
-export function resolveAllProducts(
-  markets: Market[],
-  input: string,
-): Market[] {
+export function resolveAllProducts(markets: Market[], input: string): Market[] {
   const trimmed = input.trim();
 
   if (/^\d+$/.test(trimmed)) {

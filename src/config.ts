@@ -2,8 +2,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
-import type { ChainEnv } from '@nadohq/client';
 import * as TOML from '@iarna/toml';
+import type { ChainEnv } from '@nadohq/client';
 
 import { ALL_DATA_ENVS, type DataEnv, getDataEnvConfig } from './dataEnv.js';
 

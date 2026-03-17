@@ -324,9 +324,7 @@ export function createTradeCommand(): Command {
                 amount,
                 price,
                 marginMode: opts.margin as 'cross' | 'isolated',
-                leverage: opts.leverage
-                  ? parseFloat(opts.leverage)
-                  : undefined,
+                leverage: opts.leverage ? parseFloat(opts.leverage) : undefined,
                 timeInForce: opts.tif,
                 reduceOnly: opts.reduceOnly ?? false,
                 slippagePct: parseFloat(opts.slippage),

@@ -1,7 +1,11 @@
 import { ProductEngineType, removeDecimals } from '@nadohq/client';
 
 import type { NadoContext } from '../context.js';
-import { renderOrderbook, type OrderbookLevel, type OrderbookIncrements } from '../output/orderbook.js';
+import {
+  renderOrderbook,
+  type OrderbookIncrements,
+  type OrderbookLevel,
+} from '../output/orderbook.js';
 import { ToolExecutionError } from '../utils/errors.js';
 import { fmtProductIds } from '../utils/formatting.js';
 import { resolveMarketData } from '../utils/orderBuilder.js';
@@ -332,10 +336,14 @@ export async function watchOrderbook(
     size: removeDecimals(a.liquidity).toNumber(),
   }));
   function draw() {
-    const output = renderOrderbook(args.marketName, {
-      bids: latestBids,
-      asks: latestAsks,
-    }, increments);
+    const output = renderOrderbook(
+      args.marketName,
+      {
+        bids: latestBids,
+        asks: latestAsks,
+      },
+      increments,
+    );
     process.stdout.write('\x1B[2J\x1B[H');
     process.stdout.write(output + '\n');
   }
