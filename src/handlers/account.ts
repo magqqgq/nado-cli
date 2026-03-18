@@ -1,5 +1,10 @@
 import type { NadoClient } from '@nadohq/client';
-import { nowInSeconds, ProductEngineType, removeDecimals, toBigDecimal } from '@nadohq/client';
+import {
+  nowInSeconds,
+  ProductEngineType,
+  removeDecimals,
+  toBigDecimal,
+} from '@nadohq/client';
 import type { IndexerMatchEvent } from '@nadohq/indexer-client';
 import BigNumber from 'bignumber.js';
 
@@ -8,9 +13,9 @@ import { ToolExecutionError } from '../utils/errors.js';
 import { fmtNumber, fmtUsd } from '../utils/formatting.js';
 import {
   calcEstimatedLiquidationPrice,
+  calcPerpEntryCostBeforeLeverage,
   calcPnl,
   calcPnlFrac,
-  calcPerpEntryCostBeforeLeverage,
 } from '../utils/positionCalcs.js';
 import { getMarkets } from '../utils/resolveMarket.js';
 import type { CommandResult } from './types.js';
@@ -108,7 +113,10 @@ export async function getSubaccountSummary(
       }
     }
 
-    const exitPriceByProduct = new Map<number, { bid: BigNumber; ask: BigNumber }>();
+    const exitPriceByProduct = new Map<
+      number,
+      { bid: BigNumber; ask: BigNumber }
+    >();
     if (marketPricesResp) {
       for (const mp of marketPricesResp.marketPrices) {
         exitPriceByProduct.set(mp.productId, { bid: mp.bid, ask: mp.ask });
@@ -139,7 +147,8 @@ export async function getSubaccountSummary(
         const pnlBN = calcPnl(amount, exitPrice, netEntry);
         pnl = removeDecimals(pnlBN).toNumber();
 
-        const lwi = longWeightInitByProduct.get(b.productId) ?? b.longWeightInitial;
+        const lwi =
+          longWeightInitByProduct.get(b.productId) ?? b.longWeightInitial;
         if (lwi) {
           const entryCost = calcPerpEntryCostBeforeLeverage(lwi, netEntry);
           const entryCostDecimal = removeDecimals(entryCost);
@@ -149,7 +158,9 @@ export async function getSubaccountSummary(
         }
       }
 
-      const maintHealth = b.healthContributions?.maintenance ?? summary.health?.maintenance?.health;
+      const maintHealth =
+        b.healthContributions?.maintenance ??
+        summary.health?.maintenance?.health;
       let liquidationPrice: number | null = null;
       if (maintHealth != null) {
         const liq = calcEstimatedLiquidationPrice({

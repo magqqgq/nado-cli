@@ -6,15 +6,14 @@ import {
   cancelAllProductOrders,
   cancelAndPlace,
   cancelOrders,
-  cancelProductOrders,
   cancelTriggerOrders,
   cancelTriggerProductOrders,
   closeAllPositions,
   closePosition,
   placeOrder,
   placeOrderWithTpSl,
-  placeTriggerOrder,
   placeTpSlFromPosition,
+  placeTriggerOrder,
   placeTwapOrder,
   type TriggerType,
 } from '../handlers/trade.js';
@@ -668,7 +667,10 @@ function addTpSlCommand(
     .argument('<market>', 'Symbol, name, or product ID (e.g. BTC, ETH, 1)')
     .argument('<trigger-price>', 'Trigger price')
     .argument('[amount]', 'Order size (omit to close entire position)')
-    .option('-p, --price <price>', 'Limit price (stop-limit instead of stop-market)')
+    .option(
+      '-p, --price <price>',
+      'Limit price (stop-limit instead of stop-market)',
+    )
     .option('-m, --margin <mode>', 'Margin mode: cross or isolated', 'cross')
     .option('--leverage <leverage>', 'Leverage for isolated margin')
     .option('--slippage <pct>', 'Slippage tolerance %', '2')

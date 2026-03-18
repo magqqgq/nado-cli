@@ -16,8 +16,13 @@ export function calcEstimatedLiquidationPrice(params: {
   longWeightMaintenance: BigNumber;
   shortWeightMaintenance: BigNumber;
 }): BigNumber | null {
-  const { maintHealth, amount, oraclePrice, longWeightMaintenance, shortWeightMaintenance } =
-    params;
+  const {
+    maintHealth,
+    amount,
+    oraclePrice,
+    longWeightMaintenance,
+    shortWeightMaintenance,
+  } = params;
 
   if (amount.isZero()) return null;
 
@@ -49,10 +54,7 @@ export function calcPnl(
  * Calculates PnL fraction: pnl / |denominator|, returning zero when
  * denominator is effectively zero.
  */
-export function calcPnlFrac(
-  pnl: BigNumber,
-  denominator: BigNumber,
-): BigNumber {
+export function calcPnlFrac(pnl: BigNumber, denominator: BigNumber): BigNumber {
   if (denominator.abs().lte(0.01)) return new BigNumber(0);
   return pnl.div(denominator.abs());
 }

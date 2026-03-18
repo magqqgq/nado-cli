@@ -26,9 +26,7 @@ import {
 import { requireSigner } from '../utils/requireSigner.js';
 import type { CommandResult } from './types.js';
 
-type TpSlTriggerType =
-  | 'oracle_price_above'
-  | 'oracle_price_below';
+type TpSlTriggerType = 'oracle_price_above' | 'oracle_price_below';
 
 const REDUCE_ONLY_IOC_APPENDIX = packOrderAppendix({
   orderExecutionType: 'ioc',
@@ -158,8 +156,7 @@ export async function placeOrderWithTpSl(
     ? resultData.data[0]?.digest
     : resultData.data?.digest;
   const isLimitOrder = args.order.price != null;
-  const closeSide: BalanceSide =
-    args.order.side === 'long' ? 'short' : 'long';
+  const closeSide: BalanceSide = args.order.side === 'long' ? 'short' : 'long';
 
   const buildTriggerArgs = (
     triggerPrice: number,
@@ -177,9 +174,7 @@ export async function placeOrderWithTpSl(
   });
 
   const dependency =
-    isLimitOrder && digest
-      ? { digest, onPartialFill: true }
-      : undefined;
+    isLimitOrder && digest ? { digest, onPartialFill: true } : undefined;
 
   const triggerPromises: Promise<CommandResult>[] = [];
 
@@ -325,9 +320,7 @@ export async function placeTpSlFromPosition(
     const closeSide: BalanceSide = positionSide === 'long' ? 'short' : 'long';
 
     const isTriggerPriceAbove =
-      positionSide === 'long'
-        ? args.type === 'tp'
-        : args.type !== 'tp';
+      positionSide === 'long' ? args.type === 'tp' : args.type !== 'tp';
     const triggerType: TpSlTriggerType = isTriggerPriceAbove
       ? 'oracle_price_above'
       : 'oracle_price_below';
@@ -350,7 +343,7 @@ export async function placeTpSlFromPosition(
 
     return {
       data: {
-        ...result.data as Record<string, unknown>,
+        ...(result.data as Record<string, unknown>),
         summary: {
           type: args.type,
           productId: args.productId,
@@ -673,10 +666,12 @@ export async function closeAllPositions(
       productIds: affectedProductIds,
     });
     const marketPriceByProductId = new Map(
-      pricesResp.marketPrices.map((mp: { productId: number; bid: BigNumber; ask: BigNumber }) => [
-        mp.productId,
-        { bid: mp.bid, ask: mp.ask },
-      ]),
+      pricesResp.marketPrices.map(
+        (mp: { productId: number; bid: BigNumber; ask: BigNumber }) => [
+          mp.productId,
+          { bid: mp.bid, ask: mp.ask },
+        ],
+      ),
     );
 
     const closeOrders = [
@@ -796,8 +791,12 @@ function buildCloseOrderFromBalance(
 
   // Use orderbook bid (close short) or ask (close long), fall back to oracle
   const basePrice = isBuy
-    ? (marketPrice?.bid.gt(0) ? marketPrice.bid : balance.oraclePrice)
-    : (marketPrice?.ask.gt(0) ? marketPrice.ask : balance.oraclePrice);
+    ? marketPrice?.bid.gt(0)
+      ? marketPrice.bid
+      : balance.oraclePrice
+    : marketPrice?.ask.gt(0)
+      ? marketPrice.ask
+      : balance.oraclePrice;
 
   const closePrice = roundToIncrement(
     basePrice.times(slippageMultiplier),
@@ -911,8 +910,7 @@ export async function cancelAllProductOrders(
 
     return {
       data: {
-        orders:
-          engineResult.status === 'fulfilled' ? engineResult.value : null,
+        orders: engineResult.status === 'fulfilled' ? engineResult.value : null,
         triggerOrders:
           triggerResult.status === 'fulfilled' ? triggerResult.value : null,
       },
