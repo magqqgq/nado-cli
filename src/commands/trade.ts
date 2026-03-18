@@ -3,6 +3,7 @@ import chalk from 'chalk';
 import { Argument, Command, Option } from 'commander';
 
 import {
+  cancelAllProductOrders,
   cancelAndPlace,
   cancelOrders,
   cancelProductOrders,
@@ -11,7 +12,9 @@ import {
   closeAllPositions,
   closePosition,
   placeOrder,
+  placeOrderWithTpSl,
   placeTriggerOrder,
+  placeTpSlFromPosition,
   placeTwapOrder,
   type TriggerType,
 } from '../handlers/trade.js';
@@ -33,13 +36,15 @@ const TRIGGER_TYPES: TriggerType[] = [
 
 export function createTradeCommand(): Command {
   const trade = new Command('trade').description(
-    'Trading commands: long, short, buy, sell, close, cancel, twap, trigger',
+    'Trading commands: long, short, buy, sell, close, cancel, twap, trigger, tp, sl',
   );
 
   addPerpCommand(trade, 'long', 'long');
   addPerpCommand(trade, 'short', 'short');
   addSpotCommand(trade, 'buy', 'long');
   addSpotCommand(trade, 'sell', 'short');
+  addTpSlCommand(trade, 'tp', 'tp');
+  addTpSlCommand(trade, 'sl', 'sl');
 
   trade
     .command('close')
@@ -163,7 +168,9 @@ export function createTradeCommand(): Command {
 
   trade
     .command('cancel-all')
-    .description('Cancel all open orders for a market')
+    .description(
+      'Cancel all open orders and trigger orders (TP/SL/TWAP) for a market',
+    )
     .argument('<market>', 'Symbol, name, or product ID')
     .action(async (marketArg: string, _opts: unknown, cmd: Command) => {
       await runConfirmed(cmd, async (ctx) => {
@@ -172,13 +179,14 @@ export function createTradeCommand(): Command {
         const summary = [
           '',
           chalk.bold(`  Cancel all orders on ${m.marketName}`),
+          chalk.dim('  Includes limit orders and trigger orders (TP/SL/TWAP)'),
           '',
         ].join('\n');
 
         return {
           summary,
           execute: () =>
-            cancelProductOrders(ctx, { productIds: [m.productId] }),
+            cancelAllProductOrders(ctx, { productIds: [m.productId] }),
         };
       });
     });
@@ -497,6 +505,8 @@ function addPerpCommand(
     .option('--tif <tif>', 'Time in force: gtc, ioc, fok, post_only')
     .option('--reduce-only', 'Reduce-only order')
     .option('--slippage <pct>', 'Slippage tolerance %', '2')
+    .option('--tp <price>', 'Take-profit trigger price')
+    .option('--sl <price>', 'Stop-loss trigger price')
     .action(
       async (
         marketArg: string,
@@ -508,6 +518,8 @@ function addPerpCommand(
           tif?: string;
           reduceOnly?: boolean;
           slippage: string;
+          tp?: string;
+          sl?: string;
         },
         cmd: Command,
       ) => {
@@ -519,6 +531,14 @@ function addPerpCommand(
           );
           const amount = parseFloat(amountStr);
           const price = opts.price ? parseFloat(opts.price) : undefined;
+          const tp = opts.tp ? parseFloat(opts.tp) : undefined;
+          const sl = opts.sl ? parseFloat(opts.sl) : undefined;
+          const hasTpSl = tp != null || sl != null;
+
+          const tpTriggerType =
+            side === 'long' ? 'oracle_price_above' : 'oracle_price_below';
+          const slTriggerType =
+            side === 'long' ? 'oracle_price_below' : 'oracle_price_above';
 
           const summary = [
             '',
@@ -529,29 +549,35 @@ function addPerpCommand(
             opts.tif ? `  TIF:      ${opts.tif}` : null,
             opts.reduceOnly ? '  Reduce:   yes' : null,
             !price ? `  Slippage: ${opts.slippage}%` : null,
+            tp != null
+              ? `  TP:       $${tp} (${tpTriggerType}, stop-market)`
+              : null,
+            sl != null
+              ? `  SL:       $${sl} (${slTriggerType}, stop-market)`
+              : null,
             '',
           ]
             .filter((line): line is string => line != null)
             .join('\n');
 
+          const orderArgs = {
+            productId: m.productId,
+            side,
+            amount,
+            price,
+            marginMode: opts.margin as 'cross' | 'isolated',
+            leverage: opts.leverage ? parseFloat(opts.leverage) : undefined,
+            timeInForce: opts.tif,
+            reduceOnly: opts.reduceOnly ?? false,
+            slippagePct: parseFloat(opts.slippage),
+          };
+
           return {
             summary,
             execute: () =>
-              placeOrder(ctx, {
-                orders: {
-                  productId: m.productId,
-                  side,
-                  amount,
-                  price,
-                  marginMode: opts.margin as 'cross' | 'isolated',
-                  leverage: opts.leverage
-                    ? parseFloat(opts.leverage)
-                    : undefined,
-                  timeInForce: opts.tif,
-                  reduceOnly: opts.reduceOnly ?? false,
-                  slippagePct: parseFloat(opts.slippage),
-                },
-              }),
+              hasTpSl
+                ? placeOrderWithTpSl(ctx, { order: orderArgs, tp, sl })
+                : placeOrder(ctx, { orders: orderArgs }),
           };
         });
       },
@@ -620,6 +646,83 @@ function addSpotCommand(
                   slippagePct: parseFloat(opts.slippage),
                   spotLeverage: opts.borrow,
                 },
+              }),
+          };
+        });
+      },
+    );
+}
+
+function addTpSlCommand(
+  parent: Command,
+  name: 'tp' | 'sl',
+  type: 'tp' | 'sl',
+): void {
+  const label = type === 'tp' ? 'Take-profit' : 'Stop-loss';
+
+  parent
+    .command(name)
+    .description(
+      `Place a ${label.toLowerCase()} trigger order on an existing position`,
+    )
+    .argument('<market>', 'Symbol, name, or product ID (e.g. BTC, ETH, 1)')
+    .argument('<trigger-price>', 'Trigger price')
+    .argument('[amount]', 'Order size (omit to close entire position)')
+    .option('-p, --price <price>', 'Limit price (stop-limit instead of stop-market)')
+    .option('-m, --margin <mode>', 'Margin mode: cross or isolated', 'cross')
+    .option('--leverage <leverage>', 'Leverage for isolated margin')
+    .option('--slippage <pct>', 'Slippage tolerance %', '2')
+    .action(
+      async (
+        marketArg: string,
+        triggerPriceStr: string,
+        amountStr: string | undefined,
+        opts: {
+          price?: string;
+          margin: string;
+          leverage?: string;
+          slippage: string;
+        },
+        cmd: Command,
+      ) => {
+        await runConfirmed(cmd, async (ctx) => {
+          const m = await resolveMarketArg(
+            ctx,
+            marketArg,
+            ProductEngineType.PERP,
+          );
+          const triggerPrice = parseFloat(triggerPriceStr);
+          const amount = amountStr ? parseFloat(amountStr) : undefined;
+          const price = opts.price ? parseFloat(opts.price) : undefined;
+
+          const summary = [
+            '',
+            chalk.bold(`  ${label} on ${m.marketName}`),
+            `  Trigger:  $${triggerPrice}`,
+            amount != null
+              ? `  Amount:   ${amount}`
+              : '  Amount:   full position',
+            `  Order:    ${price ? `stop-limit @ $${price}` : 'stop-market'}`,
+            `  Margin:   ${opts.margin}`,
+            opts.leverage ? `  Leverage: ${opts.leverage}x` : null,
+            !price ? `  Slippage: ${opts.slippage}%` : null,
+            '',
+          ]
+            .filter((line): line is string => line != null)
+            .join('\n');
+
+          return {
+            summary,
+            execute: () =>
+              placeTpSlFromPosition(ctx, {
+                productId: m.productId,
+                triggerPrice,
+                type,
+                amount,
+                price,
+                marginMode: opts.margin as 'cross' | 'isolated',
+                leverage: opts.leverage ? parseFloat(opts.leverage) : undefined,
+                slippagePct: parseFloat(opts.slippage),
               }),
           };
         });

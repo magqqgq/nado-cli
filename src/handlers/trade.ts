@@ -26,6 +26,10 @@ import {
 import { requireSigner } from '../utils/requireSigner.js';
 import type { CommandResult } from './types.js';
 
+type TpSlTriggerType =
+  | 'oracle_price_above'
+  | 'oracle_price_below';
+
 const REDUCE_ONLY_IOC_APPENDIX = packOrderAppendix({
   orderExecutionType: 'ioc',
   reduceOnly: true,
@@ -124,6 +128,245 @@ export async function placeOrder(
     throw new ToolExecutionError(
       'place_order',
       `Failed to place ${orderList.length} order(s)`,
+      err,
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// place_order with inline TP/SL
+// ---------------------------------------------------------------------------
+
+export interface PlaceOrderWithTpSlArgs {
+  order: PlaceOrderSingle;
+  tp?: number;
+  sl?: number;
+}
+
+export async function placeOrderWithTpSl(
+  ctx: NadoContext,
+  args: PlaceOrderWithTpSlArgs,
+): Promise<CommandResult> {
+  requireSigner('place_order', ctx);
+
+  const orderResult = await placeOrder(ctx, { orders: args.order });
+
+  const resultData = orderResult.data as {
+    data?: Array<{ digest?: string }> | { digest?: string };
+  };
+  const digest: string | undefined = Array.isArray(resultData.data)
+    ? resultData.data[0]?.digest
+    : resultData.data?.digest;
+  const isLimitOrder = args.order.price != null;
+  const closeSide: BalanceSide =
+    args.order.side === 'long' ? 'short' : 'long';
+
+  const buildTriggerArgs = (
+    triggerPrice: number,
+    triggerType: TpSlTriggerType,
+  ): PlaceTriggerOrderArgs => ({
+    productId: args.order.productId,
+    side: closeSide,
+    amount: args.order.amount,
+    triggerPrice,
+    triggerType,
+    reduceOnly: true,
+    marginMode: args.order.marginMode,
+    leverage: args.order.leverage,
+    slippagePct: args.order.slippagePct,
+  });
+
+  const dependency =
+    isLimitOrder && digest
+      ? { digest, onPartialFill: true }
+      : undefined;
+
+  const triggerPromises: Promise<CommandResult>[] = [];
+
+  if (args.tp != null) {
+    const tpTriggerType: TpSlTriggerType =
+      args.order.side === 'long' ? 'oracle_price_above' : 'oracle_price_below';
+    triggerPromises.push(
+      placeTriggerOrderWithDependency(
+        ctx,
+        buildTriggerArgs(args.tp, tpTriggerType),
+        dependency,
+      ),
+    );
+  }
+
+  if (args.sl != null) {
+    const slTriggerType: TpSlTriggerType =
+      args.order.side === 'long' ? 'oracle_price_below' : 'oracle_price_above';
+    triggerPromises.push(
+      placeTriggerOrderWithDependency(
+        ctx,
+        buildTriggerArgs(args.sl, slTriggerType),
+        dependency,
+      ),
+    );
+  }
+
+  const triggerResults = await Promise.all(triggerPromises);
+
+  return {
+    data: {
+      order: orderResult.data,
+      tp: args.tp != null ? triggerResults.shift()?.data : undefined,
+      sl: args.sl != null ? triggerResults.shift()?.data : undefined,
+    },
+  };
+}
+
+async function placeTriggerOrderWithDependency(
+  ctx: NadoContext,
+  args: PlaceTriggerOrderArgs,
+  dependency?: { digest: string; onPartialFill: boolean },
+): Promise<CommandResult> {
+  requireSigner('place_trigger_order', ctx);
+
+  try {
+    const orderParams = await buildPriceTriggerOrder({
+      client: ctx.client,
+      productId: args.productId,
+      amount: args.side === 'short' ? -args.amount : args.amount,
+      price: args.price,
+      slippagePct: args.slippagePct ?? DEFAULT_SLIPPAGE_PCT,
+      reduceOnly: args.reduceOnly ?? true,
+      marginMode: args.marginMode ?? 'cross',
+      leverage: args.leverage,
+    });
+
+    const data = await ctx.client.market.placeTriggerOrder({
+      productId: orderParams.productId,
+      order: {
+        subaccountOwner: ctx.subaccountOwner,
+        subaccountName: ctx.subaccountName,
+        ...orderParams.order,
+      },
+      triggerCriteria: {
+        type: 'price' as const,
+        criteria: {
+          triggerPrice: args.triggerPrice,
+          type: args.triggerType,
+          dependency,
+        },
+      },
+      borrowMargin: args.borrowMargin,
+    });
+    return { data };
+  } catch (err) {
+    throw new ToolExecutionError(
+      'place_trigger_order',
+      `Failed to place TP/SL trigger ${args.side} order for product ${args.productId}`,
+      err,
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// place TP/SL from existing position
+// ---------------------------------------------------------------------------
+
+export interface PlaceTpSlFromPositionArgs {
+  productId: number;
+  triggerPrice: number;
+  type: 'tp' | 'sl';
+  amount?: number;
+  price?: number;
+  slippagePct?: number;
+  marginMode?: 'cross' | 'isolated';
+  leverage?: number;
+}
+
+export async function placeTpSlFromPosition(
+  ctx: NadoContext,
+  args: PlaceTpSlFromPositionArgs,
+): Promise<CommandResult> {
+  requireSigner('place_trigger_order', ctx);
+
+  try {
+    const [summary, isolatedPositions] = await Promise.all([
+      ctx.client.subaccount.getSubaccountSummary({
+        subaccountOwner: ctx.subaccountOwner,
+        subaccountName: ctx.subaccountName,
+      }),
+      ctx.client.subaccount
+        .getIsolatedPositions({
+          subaccountOwner: ctx.subaccountOwner,
+          subaccountName: ctx.subaccountName,
+        })
+        .catch(() => []),
+    ]);
+
+    const crossBalance = summary.balances.find(
+      (b) =>
+        b.productId === args.productId && b.type === ProductEngineType.PERP,
+    );
+    const hasCrossPosition = crossBalance && !crossBalance.amount.isZero();
+
+    const isolatedPos = isolatedPositions.find(
+      (p) =>
+        p.baseBalance.productId === args.productId &&
+        !p.baseBalance.amount.isZero(),
+    );
+
+    if (!hasCrossPosition && !isolatedPos) {
+      throw new Error(
+        `No open position found for product ${args.productId}. ` +
+          'Use "nado account summary" to check current positions.',
+      );
+    }
+
+    const balance = hasCrossPosition ? crossBalance : isolatedPos!.baseBalance;
+    const positionSide: BalanceSide = balance.amount.isPositive()
+      ? 'long'
+      : 'short';
+    const closeSide: BalanceSide = positionSide === 'long' ? 'short' : 'long';
+
+    const isTriggerPriceAbove =
+      positionSide === 'long'
+        ? args.type === 'tp'
+        : args.type !== 'tp';
+    const triggerType: TpSlTriggerType = isTriggerPriceAbove
+      ? 'oracle_price_above'
+      : 'oracle_price_below';
+
+    const positionSize = removeDecimals(balance.amount.abs()).toNumber();
+    const amount = args.amount ?? positionSize;
+
+    const result = await placeTriggerOrder(ctx, {
+      productId: args.productId,
+      side: closeSide,
+      amount,
+      triggerPrice: args.triggerPrice,
+      triggerType,
+      reduceOnly: true,
+      marginMode: args.marginMode,
+      leverage: args.leverage,
+      price: args.price,
+      slippagePct: args.slippagePct,
+    });
+
+    return {
+      data: {
+        ...result.data as Record<string, unknown>,
+        summary: {
+          type: args.type,
+          productId: args.productId,
+          positionSide,
+          closeSide,
+          triggerType,
+          triggerPrice: args.triggerPrice,
+          amount,
+          orderType: args.price ? `stop-limit @ $${args.price}` : 'stop-market',
+        },
+      },
+    };
+  } catch (err) {
+    throw new ToolExecutionError(
+      'place_trigger_order',
+      `Failed to place ${args.type.toUpperCase()} for product ${args.productId}`,
       err,
     );
   }
@@ -262,15 +505,25 @@ export async function closePosition(
     );
 
     if (!hasCrossPosition && !isolatedPos) {
-      throw new Error(
-        `No open position found for product ${args.productId} (checked both cross and isolated margin). ` +
-          'Use "nado account summary" to check current positions.',
-      );
+      return {
+        data: {
+          summary: {
+            productId: args.productId,
+            positionsClosed: 0,
+            note:
+              'No open position found (checked both cross and isolated margin). ' +
+              'Cancelled any remaining orders and trigger orders (TP/SL).',
+          },
+        },
+      };
     }
 
-    // 3. Build close order using oracle price (like e2e cleanup)
+    // 3. Build close order using orderbook price with slippage
     const balance = hasCrossPosition ? crossBalance : isolatedPos!.baseBalance;
     const marginMode = hasCrossPosition ? 'cross' : 'isolated';
+    const marketPrice = await ctx.client.market.getLatestMarketPrice({
+      productId: args.productId,
+    });
     const orderParams = buildCloseOrderFromBalance(
       balance,
       marketByProductId,
@@ -278,6 +531,7 @@ export async function closePosition(
       marginMode,
       ctx.subaccountOwner,
       ctx.subaccountName,
+      marketPrice,
     );
 
     const result = await ctx.client.market.placeOrder(orderParams);
@@ -359,10 +613,32 @@ export async function closeAllPositions(
     });
 
     if (crossPositions.length === 0 && filteredIsolated.length === 0) {
-      throw new Error(
-        'No open perp positions found (checked both cross and isolated margin). ' +
-          'Use "nado account summary" to verify.',
-      );
+      // No open positions — clean up any orphaned trigger orders
+      // (e.g. leftover TP after SL closed the position, or vice versa)
+      const cleanupProductIds =
+        args.productIds ??
+        allMarkets
+          .filter((m) => m.type === ProductEngineType.PERP)
+          .map((m) => m.productId);
+
+      if (cleanupProductIds.length > 0) {
+        await ctx.client.market
+          .cancelTriggerProductOrders({
+            subaccountOwner: ctx.subaccountOwner,
+            subaccountName: ctx.subaccountName,
+            productIds: cleanupProductIds,
+          })
+          .catch(warnOnCancelFailure('cancel orphaned trigger orders'));
+      }
+
+      return {
+        data: {
+          summary: {
+            positionsClosed: 0,
+            note: 'No open perp positions found. Cancelled any remaining trigger orders (TP/SL).',
+          },
+        },
+      };
     }
 
     // 2. Cancel open orders on affected products to free margin
@@ -390,8 +666,18 @@ export async function closeAllPositions(
         .catch(warnOnCancelFailure('cancel trigger orders')),
     ]);
 
-    // 3. Build close orders using oracle prices
+    // 3. Fetch orderbook prices and build close orders
     const marketByProductId = new Map(allMarkets.map((m) => [m.productId, m]));
+
+    const pricesResp = await ctx.client.market.getLatestMarketPrices({
+      productIds: affectedProductIds,
+    });
+    const marketPriceByProductId = new Map(
+      pricesResp.marketPrices.map((mp: { productId: number; bid: BigNumber; ask: BigNumber }) => [
+        mp.productId,
+        { bid: mp.bid, ask: mp.ask },
+      ]),
+    );
 
     const closeOrders = [
       ...crossPositions.map((b) =>
@@ -402,6 +688,7 @@ export async function closeAllPositions(
           'cross',
           ctx.subaccountOwner,
           ctx.subaccountName,
+          marketPriceByProductId.get(b.productId),
         ),
       ),
       ...filteredIsolated.map((p) =>
@@ -412,6 +699,7 @@ export async function closeAllPositions(
           'isolated',
           ctx.subaccountOwner,
           ctx.subaccountName,
+          marketPriceByProductId.get(p.baseBalance.productId),
         ),
       ),
     ];
@@ -456,9 +744,12 @@ export async function closeAllPositions(
 }
 
 /**
- * Builds a close order from a position balance using the oracle price.
- * Follows the same pattern as the SDK e2e cleanup: negate the balance,
- * round to market increments, apply slippage to oracle price.
+ * Builds a close order from a position balance using the orderbook price.
+ * Uses bid/ask from the orderbook with slippage applied, matching the trade
+ * app behavior. Falls back to oracle price when the orderbook side is empty.
+ *
+ * Close long (sell): safeAsk × (1 − slippage)
+ * Close short (buy): safeBid × (1 + slippage)
  */
 function buildCloseOrderFromBalance(
   balance: BalanceWithProduct,
@@ -470,6 +761,7 @@ function buildCloseOrderFromBalance(
   marginMode: 'cross' | 'isolated',
   subaccountOwner: string,
   subaccountName: string,
+  marketPrice?: { bid: BigNumber; ask: BigNumber },
 ): {
   productId: number;
   order: {
@@ -501,8 +793,14 @@ function buildCloseOrderFromBalance(
   const slippageMultiplier = isBuy
     ? 1 + slippagePct / 100
     : 1 - slippagePct / 100;
+
+  // Use orderbook bid (close short) or ask (close long), fall back to oracle
+  const basePrice = isBuy
+    ? (marketPrice?.bid.gt(0) ? marketPrice.bid : balance.oraclePrice)
+    : (marketPrice?.ask.gt(0) ? marketPrice.ask : balance.oraclePrice);
+
   const closePrice = roundToIncrement(
-    balance.oraclePrice.times(slippageMultiplier),
+    basePrice.times(slippageMultiplier),
     market.priceIncrement,
   );
 
@@ -578,6 +876,47 @@ export async function cancelProductOrders(
       productIds: args.productIds,
     });
     return { data };
+  } catch (err) {
+    throw new ToolExecutionError(
+      'cancel_product_orders',
+      `Failed to cancel orders for products ${fmtProductIds(args.productIds)}. Use get_all_markets to verify product IDs.`,
+      err,
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// cancel_all_product_orders (engine + trigger)
+// ---------------------------------------------------------------------------
+
+export async function cancelAllProductOrders(
+  ctx: NadoContext,
+  args: CancelProductOrdersArgs,
+): Promise<CommandResult> {
+  requireSigner('cancel_product_orders', ctx);
+
+  try {
+    const [engineResult, triggerResult] = await Promise.allSettled([
+      ctx.client.market.cancelProductOrders({
+        subaccountOwner: ctx.subaccountOwner,
+        subaccountName: ctx.subaccountName,
+        productIds: args.productIds,
+      }),
+      ctx.client.market.cancelTriggerProductOrders({
+        subaccountOwner: ctx.subaccountOwner,
+        subaccountName: ctx.subaccountName,
+        productIds: args.productIds,
+      }),
+    ]);
+
+    return {
+      data: {
+        orders:
+          engineResult.status === 'fulfilled' ? engineResult.value : null,
+        triggerOrders:
+          triggerResult.status === 'fulfilled' ? triggerResult.value : null,
+      },
+    };
   } catch (err) {
     throw new ToolExecutionError(
       'cancel_product_orders',

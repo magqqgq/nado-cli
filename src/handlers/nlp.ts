@@ -1,9 +1,13 @@
 import { addDecimals } from '@nadohq/client';
+import BigNumber from 'bignumber.js';
 
 import type { NadoContext } from '../context.js';
 import { ToolExecutionError } from '../utils/errors.js';
 import { requireSigner } from '../utils/requireSigner.js';
 import type { CommandResult } from './types.js';
+
+const SEQUENCER_FEE_USDT = 1;
+const NLP_PRODUCT_ID = 11;
 
 // ---------------------------------------------------------------------------
 // get_nlp_pool_info
@@ -96,13 +100,18 @@ export async function mintNlp(
   requireSigner('mint_nlp', ctx);
 
   try {
+    const nlpOraclePrice = await getNlpOraclePrice(ctx);
+    const estimate = nlpOraclePrice
+      ? estimateMint(args.quoteAmount, nlpOraclePrice)
+      : null;
+
     const data = await ctx.client.spot.mintNlp({
       subaccountOwner: ctx.subaccountOwner,
       subaccountName: ctx.subaccountName,
       quoteAmount: addDecimals(args.quoteAmount),
       spotLeverage: args.spotLeverage,
     });
-    return { data };
+    return { data: { ...data, estimate } };
   } catch (err) {
     throw new ToolExecutionError(
       'mint_nlp',
@@ -127,12 +136,17 @@ export async function burnNlp(
   requireSigner('burn_nlp', ctx);
 
   try {
+    const nlpOraclePrice = await getNlpOraclePrice(ctx);
+    const estimate = nlpOraclePrice
+      ? estimateBurn(args.nlpAmount, nlpOraclePrice)
+      : null;
+
     const data = await ctx.client.spot.burnNlp({
       subaccountOwner: ctx.subaccountOwner,
       subaccountName: ctx.subaccountName,
       nlpAmount: addDecimals(args.nlpAmount),
     });
-    return { data };
+    return { data: { ...data, estimate } };
   } catch (err) {
     throw new ToolExecutionError(
       'burn_nlp',
@@ -140,4 +154,51 @@ export async function burnNlp(
       err,
     );
   }
+}
+
+// ---------------------------------------------------------------------------
+// Estimation helpers
+// ---------------------------------------------------------------------------
+
+async function getNlpOraclePrice(ctx: NadoContext): Promise<BigNumber | null> {
+  try {
+    const allMarkets = await ctx.client.market.getAllMarkets();
+    const nlpMarket = allMarkets.find((m) => m.productId === NLP_PRODUCT_ID);
+    return nlpMarket?.product?.oraclePrice ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function estimateMint(quoteAmount: number, nlpOraclePrice: BigNumber) {
+  const afterFee = quoteAmount - SEQUENCER_FEE_USDT;
+  const estimatedNlpAmount =
+    afterFee > 0 ? new BigNumber(afterFee).div(nlpOraclePrice).toNumber() : 0;
+
+  return {
+    inputUsdt: quoteAmount,
+    sequencerFeeUsdt: SEQUENCER_FEE_USDT,
+    nlpSharePrice: nlpOraclePrice.toNumber(),
+    estimatedNlpTokens: estimatedNlpAmount,
+  };
+}
+
+function estimateBurn(nlpAmount: number, nlpOraclePrice: BigNumber) {
+  const quoteAmount = new BigNumber(nlpAmount).times(nlpOraclePrice);
+  const nlpFee = BigNumber.min(
+    quoteAmount,
+    BigNumber.max(1, quoteAmount.times(0.001)),
+  );
+  const totalFee = nlpFee.plus(SEQUENCER_FEE_USDT);
+  const estimatedUsdt = quoteAmount.minus(totalFee);
+
+  return {
+    inputNlpTokens: nlpAmount,
+    nlpSharePrice: nlpOraclePrice.toNumber(),
+    grossQuoteUsdt: quoteAmount.toNumber(),
+    nlpFeeUsdt: nlpFee.toNumber(),
+    sequencerFeeUsdt: SEQUENCER_FEE_USDT,
+    totalFeeUsdt: totalFee.toNumber(),
+    estimatedOutputUsdt: estimatedUsdt.toNumber(),
+  };
 }
