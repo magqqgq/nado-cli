@@ -1,13 +1,33 @@
 import type { NadoClient } from '@nadohq/client';
-import { ProductEngineType, removeDecimals } from '@nadohq/client';
+import {
+  nowInSeconds,
+  ProductEngineType,
+  removeDecimals,
+  toBigDecimal,
+} from '@nadohq/client';
 import type { IndexerMatchEvent } from '@nadohq/indexer-client';
 import BigNumber from 'bignumber.js';
 
 import type { NadoContext } from '../context.js';
 import { ToolExecutionError } from '../utils/errors.js';
 import { fmtNumber, fmtUsd } from '../utils/formatting.js';
+import {
+  calcEstimatedLiquidationPrice,
+  calcPerpEntryCostBeforeLeverage,
+  calcPnl,
+  calcPnlFrac,
+} from '../utils/positionCalcs.js';
 import { getMarkets } from '../utils/resolveMarket.js';
 import type { CommandResult } from './types.js';
+
+export interface PositionEnrichment {
+  productId: number;
+  entryPrice: number | null;
+  exitPrice: number | null;
+  unrealizedPnl: number | null;
+  pnlFrac: number | null;
+  liquidationPrice: number | null;
+}
 
 // ---------------------------------------------------------------------------
 // get_subaccount_summary
@@ -37,6 +57,132 @@ export async function getSubaccountSummary(
       getMarkets(ctx.dataEnv, ctx.chainEnv).catch(() => []),
     ]);
 
+    // Collect perp product IDs for enrichment queries
+    const perpIds: number[] = [];
+    for (const b of summary.balances) {
+      if (b.type === ProductEngineType.PERP && !b.amount.isZero()) {
+        perpIds.push(b.productId);
+      }
+    }
+    for (const iso of isolatedPositions) {
+      if (!iso.baseBalance.amount.isZero()) {
+        perpIds.push(iso.baseBalance.productId);
+      }
+    }
+
+    // Fetch snapshots (for entry price) and market prices (for exit price) in parallel
+    const [snapshotResp, marketPricesResp] = await Promise.all([
+      perpIds.length > 0
+        ? ctx.client.context.indexerClient
+            .getMultiSubaccountSnapshots({
+              subaccounts: [
+                {
+                  subaccountOwner: args.subaccountOwner,
+                  subaccountName: args.subaccountName,
+                },
+              ],
+              timestamps: [nowInSeconds()],
+            })
+            .catch(() => null)
+        : null,
+      perpIds.length > 0
+        ? ctx.client.market
+            .getLatestMarketPrices({ productIds: perpIds })
+            .catch(() => null)
+        : null,
+    ]);
+
+    // Build lookup maps from the enrichment data
+    const netEntryByProduct = new Map<number, BigNumber>();
+    const longWeightInitByProduct = new Map<number, BigNumber>();
+    if (snapshotResp) {
+      const snapshotsByAccount = Object.values(snapshotResp.snapshots);
+      for (const byTimestamp of snapshotsByAccount) {
+        for (const snap of Object.values(byTimestamp)) {
+          for (const bal of snap.balances) {
+            const neu = bal.trackedVars?.netEntryUnrealized;
+            if (neu != null && !toBigDecimal(neu).isZero()) {
+              netEntryByProduct.set(bal.productId, toBigDecimal(neu));
+            }
+            const lwi = bal.state?.market?.product?.longWeightInitial;
+            if (lwi != null) {
+              longWeightInitByProduct.set(bal.productId, toBigDecimal(lwi));
+            }
+          }
+        }
+      }
+    }
+
+    const exitPriceByProduct = new Map<
+      number,
+      { bid: BigNumber; ask: BigNumber }
+    >();
+    if (marketPricesResp) {
+      for (const mp of marketPricesResp.marketPrices) {
+        exitPriceByProduct.set(mp.productId, { bid: mp.bid, ask: mp.ask });
+      }
+    }
+
+    // Compute per-position enrichments
+    const positionEnrichments = new Map<number, PositionEnrichment>();
+
+    for (const b of summary.balances) {
+      if (b.type !== ProductEngineType.PERP || b.amount.isZero()) continue;
+
+      const amount = b.amount;
+      const isLong = amount.isPositive();
+      const oracle = b.oraclePrice;
+
+      const mp = exitPriceByProduct.get(b.productId);
+      const exitRaw = isLong ? mp?.bid : mp?.ask;
+      const exitPrice = exitRaw && exitRaw.gt(0) ? exitRaw : oracle;
+
+      const netEntry = netEntryByProduct.get(b.productId);
+      let entryPrice: number | null = null;
+      let pnl: number | null = null;
+      let pnlFrac: number | null = null;
+
+      if (netEntry && !amount.isZero()) {
+        entryPrice = netEntry.div(amount).abs().toNumber();
+        const pnlBN = calcPnl(amount, exitPrice, netEntry);
+        pnl = removeDecimals(pnlBN).toNumber();
+
+        const lwi =
+          longWeightInitByProduct.get(b.productId) ?? b.longWeightInitial;
+        if (lwi) {
+          const entryCost = calcPerpEntryCostBeforeLeverage(lwi, netEntry);
+          const entryCostDecimal = removeDecimals(entryCost);
+          pnlFrac = entryCostDecimal.gt(0.01)
+            ? calcPnlFrac(removeDecimals(pnlBN), entryCostDecimal).toNumber()
+            : null;
+        }
+      }
+
+      const maintHealth =
+        b.healthContributions?.maintenance ??
+        summary.health?.maintenance?.health;
+      let liquidationPrice: number | null = null;
+      if (maintHealth != null) {
+        const liq = calcEstimatedLiquidationPrice({
+          maintHealth: summary.health.maintenance.health,
+          amount,
+          oraclePrice: oracle,
+          longWeightMaintenance: b.longWeightMaintenance,
+          shortWeightMaintenance: b.shortWeightMaintenance,
+        });
+        liquidationPrice = liq ? liq.toNumber() : null;
+      }
+
+      positionEnrichments.set(b.productId, {
+        productId: b.productId,
+        entryPrice,
+        exitPrice: exitPrice.toNumber(),
+        unrealizedPnl: pnl,
+        pnlFrac,
+        liquidationPrice,
+      });
+    }
+
     const symbolByProductId = new Map(
       markets.map((m) => [m.productId, m.symbol]),
     );
@@ -56,6 +202,7 @@ export async function getSubaccountSummary(
         ...b,
       })),
       isolatedPositions: enrichedIsolated,
+      positionEnrichments: Object.fromEntries(positionEnrichments),
     };
 
     const nonZeroBalances = summary.balances.filter((b) => !b.amount.isZero());

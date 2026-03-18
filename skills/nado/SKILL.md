@@ -11,7 +11,7 @@ requires:
     - PRIVATE_KEY
 
 install:
-  - npm install -g @nadohq/nado-cli
+  - bun install -g @nadohq/nado-cli
 
 config:
   requiredEnv:
@@ -33,7 +33,7 @@ This skill enables you to:
 - **Trade Spot Tokens** — Buy and sell spot assets with optional borrowing
 - **Monitor Positions in Real-Time** — WebSocket-powered live orderbook, color-coded PnL, and account health
 - **Manage the NLP Vault** — Deposit USDT0 to mint NLP tokens, burn to withdraw, and track vault performance
-- **Use Advanced Order Types** — TWAP execution, trigger orders (stop-loss / take-profit), post-only, reduce-only
+- **Use Advanced Order Types** — Inline TP/SL on entry, standalone TP/SL on existing positions, TWAP execution, trigger orders, atomic cancel-and-place, post-only, reduce-only
 - **Run an Interactive Shell** — REPL with tab completion and persistent history
 
 ## Setup Instructions
@@ -47,15 +47,17 @@ which nado
 If not found, install it:
 
 ```bash
+bun install -g @nadohq/nado-cli
+# or
 npm install -g @nadohq/nado-cli
 ```
 
 Or run without installing:
 
 ```bash
-npx @nadohq/nado-cli --help
-# or
 bunx @nadohq/nado-cli --help
+# or
+npx @nadohq/nado-cli --help
 ```
 
 ### 2. Verify Installation
@@ -181,6 +183,7 @@ nado trade long BTC 0.01                          # Market long BTC-PERP
 nado trade short ETH 0.5 -p 2500                  # Limit short ETH-PERP @ $2500
 nado trade long SOL 10 -m isolated --leverage 5   # 5x isolated long
 nado trade short BTC 0.01 --tif post_only -p 70000  # Post-only limit
+nado trade long BTC 0.01 --tp 75000 --sl 60000    # Long with inline TP/SL
 ```
 
 ### Trading — Spot (buy / sell)
@@ -190,6 +193,15 @@ nado trade buy BTC 0.1                        # Market buy BTC spot
 nado trade sell ETH 1.0                       # Market sell ETH spot
 nado trade buy BTC 0.05 -p 65000              # Limit buy BTC spot @ $65000
 nado trade sell ETH 2.0 --no-borrow           # Sell without borrowing
+```
+
+### Trading — TP/SL on Existing Positions
+
+```bash
+nado trade tp BTC 75000                       # Take-profit on BTC position (full close)
+nado trade sl BTC 60000                       # Stop-loss on BTC position (full close)
+nado trade tp BTC 75000 0.005                 # TP on partial amount
+nado trade sl BTC 60000 0.005 -p 59500        # SL with stop-limit price
 ```
 
 ### Trading — Close, Cancel, TWAP, Trigger
@@ -208,6 +220,9 @@ nado trade cancel-all BTC                     # Cancel all orders on a market
 # Cancel trigger orders
 nado trade cancel-trigger BTC <digest>        # Cancel specific trigger order
 nado trade cancel-trigger-all BTC             # Cancel all trigger orders on a market
+
+# Atomic cancel + place
+nado trade cancel-and-place BTC long 0.01 --cancel-digests <digest> --cancel-market BTC -p 65000
 
 # TWAP execution
 nado trade twap BTC long 0.1 10               # TWAP long 0.1 BTC over 10 minutes
@@ -316,11 +331,13 @@ nado account fees           # Current fee tier
 ### Enter a leveraged perp position with stop-loss
 
 ```bash
-# Open 5x isolated long on BTC
-nado trade long BTC 0.01 -m isolated --leverage 5
+# Open 5x isolated long with inline TP/SL (single command)
+nado trade long BTC 0.01 -m isolated --leverage 5 --tp 75000 --sl 58000
 
-# Set a stop-loss
-nado trade trigger BTC short 0.01 --trigger-price 58000 --trigger-type oracle_price_below
+# Or set TP/SL separately on an existing position
+nado trade long BTC 0.01 -m isolated --leverage 5
+nado trade sl BTC 58000
+nado trade tp BTC 75000
 ```
 
 ### Provide liquidity via NLP vault

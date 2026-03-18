@@ -34,6 +34,14 @@ interface IsolatedPosition {
   };
 }
 
+interface PositionEnrichment {
+  entryPrice: number | null;
+  exitPrice: number | null;
+  unrealizedPnl: number | null;
+  pnlFrac: number | null;
+  liquidationPrice: number | null;
+}
+
 interface Summary {
   health: {
     initial: HealthBucket;
@@ -41,6 +49,7 @@ interface Summary {
   };
   balances: Balance[];
   isolatedPositions: IsolatedPosition[];
+  positionEnrichments?: Record<number, PositionEnrichment>;
 }
 
 const fromX18 = (v: string) => removeDecimals(v).toNumber();
@@ -52,9 +61,30 @@ function fmtAmt(n: number): string {
   return fmtNumber(n, Math.abs(n) >= 0.001 ? 6 : 8);
 }
 
+function fmtPnl(n: number | null): string {
+  if (n == null) return chalk.dim('-');
+  const prefix = n >= 0 ? '+' : '';
+  const str = `${prefix}${fmtUsd(n)}`;
+  return n >= 0 ? chalk.green(str) : chalk.red(str);
+}
+
+function fmtPnlPct(frac: number | null): string {
+  if (frac == null) return chalk.dim('-');
+  const pct = frac * 100;
+  const prefix = pct >= 0 ? '+' : '';
+  const str = `${prefix}${pct.toFixed(2)}%`;
+  return pct >= 0 ? chalk.green(str) : chalk.red(str);
+}
+
+function fmtPrice(n: number | null): string {
+  if (n == null) return chalk.dim('-');
+  return fmtUsd(n);
+}
+
 export function formatSummaryTable(data: unknown): string {
   const d = toPrintableObject(data) as Summary;
   const sections: string[] = [];
+  const enrichments = d.positionEnrichments ?? {};
 
   const healthTable = new Table({
     head: ['', 'Health', 'Assets', 'Liabilities'].map((h) => chalk.cyan(h)),
@@ -114,9 +144,17 @@ export function formatSummaryTable(data: unknown): string {
 
   if (crossPerps.length > 0) {
     const crossTable = new Table({
-      head: ['Market', 'Side', 'Size', 'Oracle', 'Notional'].map((h) =>
-        chalk.cyan(h),
-      ),
+      head: [
+        'Market',
+        'Side',
+        'Size',
+        'Entry',
+        'Oracle',
+        'Notional',
+        'uPnL',
+        'uPnL %',
+        'Liq Price',
+      ].map((h) => chalk.cyan(h)),
     });
 
     for (const b of crossPerps) {
@@ -124,13 +162,18 @@ export function formatSummaryTable(data: unknown): string {
       const side = size > 0 ? 'long' : 'short';
       const oracle = parseFloat(b.oraclePrice);
       const notional = Math.abs(size) * oracle;
+      const e = enrichments[b.productId];
 
       crossTable.push([
         b.symbol ?? `#${b.productId}`,
         side,
         fmtAmt(Math.abs(size)),
+        fmtPrice(e?.entryPrice ?? null),
         fmtUsd(oracle),
         fmtUsd(notional),
+        fmtPnl(e?.unrealizedPnl ?? null),
+        fmtPnlPct(e?.pnlFrac ?? null),
+        fmtPrice(e?.liquidationPrice ?? null),
       ]);
     }
 

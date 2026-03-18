@@ -49,6 +49,8 @@ export interface BuiltOrderParams {
 export interface MarketData {
   priceIncrement: BigNumber;
   sizeIncrement: BigNumber;
+  maxLeverage?: number;
+  oraclePrice?: BigNumber;
 }
 
 let allMarketsCache:
@@ -73,9 +75,18 @@ export async function resolveMarketData(
       `Unknown product ${productId}. Use get_all_markets to find valid product IDs.`,
     );
   }
+
+  const longWeightInitial = market.product?.longWeightInitial;
+  const maxLeverage =
+    longWeightInitial && !longWeightInitial.eq(1)
+      ? Math.round(1 / (1 - longWeightInitial.toNumber()))
+      : undefined;
+
   return {
     priceIncrement: market.priceIncrement,
     sizeIncrement: market.sizeIncrement,
+    maxLeverage,
+    oraclePrice: market.product?.oraclePrice,
   };
 }
 
@@ -112,27 +123,31 @@ async function resolvePrice(
   const marketPrice = await client.market.getLatestMarketPrice({ productId });
   const slippageFrac = slippagePct / 100;
 
+  // Match the trade app: start from the same-side top of book and use
+  // slippage to cross the spread.
+  //   Buy (long):  safeBid × (1 + slippage)
+  //   Sell (short): safeAsk × (1 − slippage)
   if (isLong) {
-    const askPrice = marketPrice.ask;
-    if (askPrice.lte(0)) {
+    const bidPrice = marketPrice.bid;
+    if (bidPrice.lte(0)) {
       throw new Error(
-        `No ask price available for product ${productId}. Cannot place market buy order.`,
+        `No bid price available for product ${productId}. Cannot place market buy order.`,
       );
     }
     return roundToIncrement(
-      askPrice.times(1 + slippageFrac),
+      bidPrice.times(1 + slippageFrac),
       priceIncrement,
     ).toFixed();
   }
 
-  const bidPrice = marketPrice.bid;
-  if (bidPrice.lte(0)) {
+  const askPrice = marketPrice.ask;
+  if (askPrice.lte(0)) {
     throw new Error(
-      `No bid price available for product ${productId}. Cannot place market sell order.`,
+      `No ask price available for product ${productId}. Cannot place market sell order.`,
     );
   }
   return roundToIncrement(
-    bidPrice.times(1 - slippageFrac),
+    askPrice.times(1 - slippageFrac),
     priceIncrement,
   ).toFixed();
 }
@@ -143,16 +158,49 @@ function resolveIsolatedMargin(
   leverage: number | undefined,
   amount: number,
   resolvedPrice: string,
+  opts?: {
+    isMarketOrder: boolean;
+    oraclePrice?: BigNumber;
+    maxLeverage?: number;
+  },
 ): { margin: BigDecimalish } | undefined {
   if (marginMode !== 'isolated') return undefined;
   if (reduceOnly) return { margin: 0 };
   if (leverage == null) {
     throw new Error('leverage is required when marginMode is "isolated".');
   }
+
+  const effectiveLeverage =
+    opts?.maxLeverage != null
+      ? Math.min(leverage, opts.maxLeverage - 0.2)
+      : leverage;
+
+  const signedAmount = toBigDecimal(amount);
+  const orderPrice = toBigDecimal(resolvedPrice);
+
+  const marginWithoutInitialPnl = signedAmount
+    .times(orderPrice)
+    .dividedBy(effectiveLeverage)
+    .abs();
+
+  // For market orders, adjust margin to offset potential negative PnL from
+  // oracle-to-orderbook price deviation (matching trade app behavior).
+  let takerMarginAdjustment = new BigNumber(0);
+  if (opts?.isMarketOrder && opts.oraclePrice) {
+    const weight = signedAmount.isPositive()
+      ? 1 - 1 / effectiveLeverage
+      : 1 + 1 / effectiveLeverage;
+    takerMarginAdjustment = BigNumber.max(
+      signedAmount
+        .negated()
+        .times(opts.oraclePrice.minus(orderPrice))
+        .times(weight),
+      0,
+    );
+  }
+
   return {
-    margin: addDecimals(
-      toBigDecimal(Math.abs(amount)).times(resolvedPrice).dividedBy(leverage),
-    ),
+    margin: addDecimals(marginWithoutInitialPnl.plus(takerMarginAdjustment)),
   };
 }
 
@@ -188,8 +236,8 @@ export async function buildEngineOrder(
   } = input;
 
   const isLong = amount > 0;
-  const { priceIncrement, sizeIncrement } =
-    marketData ?? (await resolveMarketData(client, productId));
+  const resolved = marketData ?? (await resolveMarketData(client, productId));
+  const { priceIncrement, sizeIncrement } = resolved;
   const { signedAmountX18 } = resolveAmount(amount, sizeIncrement);
   const resolvedPrice = await resolvePrice(
     client,
@@ -205,6 +253,11 @@ export async function buildEngineOrder(
     leverage,
     amount,
     resolvedPrice,
+    {
+      isMarketOrder: price == null,
+      oraclePrice: resolved.oraclePrice,
+      maxLeverage: resolved.maxLeverage,
+    },
   );
 
   const appendix = packOrderAppendix({
@@ -257,8 +310,8 @@ export async function buildPriceTriggerOrder(
   } = input;
 
   const isLong = amount > 0;
-  const { priceIncrement, sizeIncrement } =
-    marketData ?? (await resolveMarketData(client, productId));
+  const resolved = marketData ?? (await resolveMarketData(client, productId));
+  const { priceIncrement, sizeIncrement } = resolved;
   const { signedAmountX18 } = resolveAmount(amount, sizeIncrement);
   const resolvedPrice = await resolvePrice(
     client,
@@ -274,6 +327,11 @@ export async function buildPriceTriggerOrder(
     leverage,
     amount,
     resolvedPrice,
+    {
+      isMarketOrder: price == null,
+      oraclePrice: resolved.oraclePrice,
+      maxLeverage: resolved.maxLeverage,
+    },
   );
 
   const executionType = price == null ? 'ioc' : 'default';
