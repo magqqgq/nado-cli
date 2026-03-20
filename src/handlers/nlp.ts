@@ -1,8 +1,9 @@
-import { addDecimals } from '@nadohq/client';
+import { addDecimals, removeDecimals } from '@nadohq/client';
 import BigNumber from 'bignumber.js';
 
 import type { NadoContext } from '../context.js';
 import { ToolExecutionError } from '../utils/errors.js';
+import { fmtNumber, fmtUsd } from '../utils/formatting.js';
 import { requireSigner } from '../utils/requireSigner.js';
 import type { CommandResult } from './types.js';
 
@@ -16,7 +17,40 @@ const NLP_PRODUCT_ID = 11;
 export async function getNlpPoolInfo(ctx: NadoContext): Promise<CommandResult> {
   try {
     const data = await ctx.client.context.engineClient.getNlpPoolInfo();
-    return { data };
+
+    const headers = [
+      'Pool',
+      'Owner',
+      'Weight',
+      'Positions',
+      'Orders',
+      'Equity',
+      'Initial Health',
+    ];
+
+    const rows = data.nlpPools.map((pool) => {
+      const info = pool.subaccountInfo;
+      const equity = removeDecimals(info.health.unweighted.health);
+      const initialHealth = removeDecimals(info.health.initial.health);
+      const positionCount = info.balances.filter(
+        (b) => !b.amount.isZero(),
+      ).length;
+      const owner = pool.ownerAddress;
+      const shortOwner =
+        owner.length > 12 ? `${owner.slice(0, 6)}…${owner.slice(-4)}` : owner;
+
+      return [
+        String(pool.poolId),
+        shortOwner,
+        pool.balanceWeight.toFixed(2),
+        String(positionCount),
+        String(pool.openOrders.length),
+        fmtUsd(equity.toFixed(2)),
+        fmtUsd(initialHealth.toFixed(2)),
+      ];
+    });
+
+    return { data, headers, rows };
   } catch (err) {
     throw new ToolExecutionError(
       'get_nlp_pool_info',
@@ -44,7 +78,31 @@ export async function getNlpLockedBalances(
       subaccountOwner: args.subaccountOwner,
       subaccountName: args.subaccountName,
     });
-    return { data };
+
+    const locked = removeDecimals(data.balanceLocked.balance);
+    const unlocked = removeDecimals(data.balanceUnlocked.balance);
+    const total = locked.plus(unlocked);
+
+    const headers = ['', 'NLP Amount'];
+    const rows: string[][] = [
+      ['Unlocked', fmtNumber(unlocked.toNumber(), 6)],
+      ['Locked', fmtNumber(locked.toNumber(), 6)],
+      ['Total', fmtNumber(total.toNumber(), 6)],
+    ];
+
+    if (data.lockedBalances.length > 0) {
+      rows.push(['', '']);
+      for (const entry of data.lockedBalances) {
+        const amount = removeDecimals(entry.balance);
+        const unlockDate = new Date(entry.unlockedAt * 1000)
+          .toISOString()
+          .replace('T', ' ')
+          .slice(0, 19);
+        rows.push([`  Unlocks ${unlockDate}`, fmtNumber(amount.toNumber(), 6)]);
+      }
+    }
+
+    return { data, headers, rows };
   } catch (err) {
     throw new ToolExecutionError(
       'get_nlp_locked_balances',

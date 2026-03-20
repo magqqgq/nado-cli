@@ -187,12 +187,70 @@ export async function getSubaccountSummary(
       markets.map((m) => [m.productId, m.symbol]),
     );
 
+    // Compute enrichments for isolated positions using vQuoteBalance as entry basis
+    const isolatedEnrichments = new Map<number, PositionEnrichment>();
+
+    for (const iso of isolatedPositions) {
+      const b = iso.baseBalance;
+      if (b.amount.isZero()) continue;
+
+      const amount = b.amount;
+      const isLong = amount.isPositive();
+      const oracle = b.oraclePrice;
+
+      const mp = exitPriceByProduct.get(b.productId);
+      const exitRaw = isLong ? mp?.bid : mp?.ask;
+      const exitPrice = exitRaw && exitRaw.gt(0) ? exitRaw : oracle;
+
+      const netEntry = b.vQuoteBalance.negated();
+      const entryPrice = !amount.isZero()
+        ? netEntry.div(amount).abs().toNumber()
+        : null;
+
+      const pnlBN = calcPnl(amount, exitPrice, netEntry);
+      const pnl = removeDecimals(pnlBN).toNumber();
+
+      let pnlFrac: number | null = null;
+      const lwi =
+        longWeightInitByProduct.get(b.productId) ?? b.longWeightInitial;
+      if (lwi) {
+        const entryCost = calcPerpEntryCostBeforeLeverage(lwi, netEntry);
+        const entryCostDecimal = removeDecimals(entryCost);
+        pnlFrac = entryCostDecimal.gt(0.01)
+          ? calcPnlFrac(removeDecimals(pnlBN), entryCostDecimal).toNumber()
+          : null;
+      }
+
+      const maintHealth = iso.healths?.maintenance;
+      let liquidationPrice: number | null = null;
+      if (maintHealth != null) {
+        const liq = calcEstimatedLiquidationPrice({
+          maintHealth: toBigDecimal(maintHealth),
+          amount,
+          oraclePrice: oracle,
+          longWeightMaintenance: b.longWeightMaintenance,
+          shortWeightMaintenance: b.shortWeightMaintenance,
+        });
+        liquidationPrice = liq ? liq.toNumber() : null;
+      }
+
+      isolatedEnrichments.set(b.productId, {
+        productId: b.productId,
+        entryPrice,
+        exitPrice: exitPrice.toNumber(),
+        unrealizedPnl: pnl,
+        pnlFrac,
+        liquidationPrice,
+      });
+    }
+
     const enrichedIsolated = isolatedPositions.map((pos) => ({
       ...pos,
       baseBalance: {
         symbol: symbolByProductId.get(pos.baseBalance.productId) ?? undefined,
         ...pos.baseBalance,
       },
+      enrichment: isolatedEnrichments.get(pos.baseBalance.productId) ?? null,
     }));
 
     const data = {

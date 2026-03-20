@@ -1,3 +1,4 @@
+import { removeDecimals } from '@nadohq/client';
 import chalk from 'chalk';
 import { Command } from 'commander';
 
@@ -8,6 +9,7 @@ import {
   getNlpSnapshots,
   mintNlp,
 } from '../handlers/nlp.js';
+import { fmtNumber } from '../utils/formatting.js';
 import { requireOwner, run, runConfirmed } from './helpers.js';
 
 export function createNlpCommand(): Command {
@@ -60,13 +62,23 @@ export function createNlpCommand(): Command {
     .description('Burn NLP tokens to withdraw USDT0 from the vault')
     .argument('<amount>', 'Amount of NLP tokens to burn')
     .action(async (amountStr: string, _opts: unknown, cmd: Command) => {
-      await runConfirmed(cmd, (ctx) => {
+      await runConfirmed(cmd, async (ctx, config) => {
         const amount = parseFloat(amountStr);
+        const owner = requireOwner(config);
+
+        const balances =
+          await ctx.client.context.engineClient.getNlpLockedBalances({
+            subaccountOwner: owner,
+            subaccountName: config.subaccountName,
+          });
+        const unlocked = removeDecimals(balances.balanceUnlocked.balance);
 
         const summary = [
           '',
           chalk.bold(`  Burn ${amount} NLP`),
-          chalk.dim('  Only unlocked NLP can be burned'),
+          chalk.dim(
+            `  Unlocked balance: ${fmtNumber(unlocked.toNumber(), 6)} NLP`,
+          ),
           '',
         ].join('\n');
 

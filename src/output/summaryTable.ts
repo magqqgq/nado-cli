@@ -32,6 +32,7 @@ interface IsolatedPosition {
     initial: string;
     maintenance: string;
   };
+  enrichment?: PositionEnrichment | null;
 }
 
 interface PositionEnrichment {
@@ -187,9 +188,18 @@ export function formatSummaryTable(data: unknown): string {
 
   if (d.isolatedPositions?.length > 0) {
     const isoTable = new Table({
-      head: ['Market', 'Side', 'Size', 'Oracle', 'Margin', 'Health (Init)'].map(
-        (h) => chalk.cyan(h),
-      ),
+      head: [
+        'Market',
+        'Side',
+        'Size',
+        'Entry',
+        'Oracle',
+        'Notional',
+        'uPnL',
+        'uPnL %',
+        'Liq Price',
+        'Margin',
+      ].map((h) => chalk.cyan(h)),
     });
 
     for (const pos of d.isolatedPositions) {
@@ -198,16 +208,21 @@ export function formatSummaryTable(data: unknown): string {
       if (Math.abs(size) < 1e-12) continue;
       const side = size > 0 ? 'long' : 'short';
       const oracle = parseFloat(base.oraclePrice);
+      const notional = Math.abs(size) * oracle;
       const margin = fromX18(pos.quoteBalance.amount);
-      const health = fromX18(pos.healths.initial);
+      const e = pos.enrichment;
 
       isoTable.push([
         base.symbol ?? `#${base.productId}`,
         side,
         fmtAmt(Math.abs(size)),
+        fmtPrice(e?.entryPrice ?? null),
         fmtUsd(oracle),
+        fmtUsd(notional),
+        fmtPnl(e?.unrealizedPnl ?? null),
+        fmtPnlPct(e?.pnlFrac ?? null),
+        fmtPrice(e?.liquidationPrice ?? null),
         fmtUsd(margin),
-        fmtUsd(health),
       ]);
     }
 
