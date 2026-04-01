@@ -18,15 +18,25 @@ import {
   buildEngineOrder,
   buildPriceTriggerOrder,
   calculateTwapExpiration,
+  calculateTwapPerOrderAmounts,
   DEFAULT_SLIPPAGE_PCT,
   resolveMarketData,
   roundToIncrement,
   toExecutionType,
+  toMutationAmountInput,
+  toMutationPriceInput,
 } from '../utils/orderBuilder.js';
 import { requireSigner } from '../utils/requireSigner.js';
 import type { CommandResult } from './types.js';
 
 type TpSlTriggerType = 'oracle_price_above' | 'oracle_price_below';
+
+/**
+ * Matches the trade app's TPSL_MAX_ORDER_SIZE_WITH_DECIMALS (1e27 in X18).
+ * Used for full-position TP/SL so the order covers the entire position even
+ * if it grows after placement.  1e9 human units → 1e27 after addDecimals.
+ */
+const TPSL_MAX_ORDER_SIZE = 1e9;
 
 const REDUCE_ONLY_IOC_APPENDIX = packOrderAppendix({
   orderExecutionType: 'ioc',
@@ -221,16 +231,25 @@ async function placeTriggerOrderWithDependency(
   requireSigner('place_trigger_order', ctx);
 
   try {
+    const marketData = await resolveMarketData(ctx.client, args.productId);
+
     const orderParams = await buildPriceTriggerOrder({
       client: ctx.client,
       productId: args.productId,
       amount: args.side === 'short' ? -args.amount : args.amount,
       price: args.price,
+      triggerPrice: args.triggerPrice,
       slippagePct: args.slippagePct ?? DEFAULT_SLIPPAGE_PCT,
       reduceOnly: args.reduceOnly ?? true,
       marginMode: args.marginMode ?? 'cross',
       leverage: args.leverage,
+      marketData,
     });
+
+    const roundedTriggerPrice = toMutationPriceInput(
+      new BigNumber(args.triggerPrice),
+      marketData.priceIncrement,
+    );
 
     const data = await ctx.client.market.placeTriggerOrder({
       productId: orderParams.productId,
@@ -242,7 +261,7 @@ async function placeTriggerOrderWithDependency(
       triggerCriteria: {
         type: 'price' as const,
         criteria: {
-          triggerPrice: args.triggerPrice,
+          triggerPrice: roundedTriggerPrice,
           type: args.triggerType,
           dependency,
         },
@@ -325,8 +344,7 @@ export async function placeTpSlFromPosition(
       ? 'oracle_price_above'
       : 'oracle_price_below';
 
-    const positionSize = removeDecimals(balance.amount.abs()).toNumber();
-    const amount = args.amount ?? positionSize;
+    const amount = args.amount ?? TPSL_MAX_ORDER_SIZE;
 
     const result = await placeTriggerOrder(ctx, {
       productId: args.productId,
@@ -351,7 +369,7 @@ export async function placeTpSlFromPosition(
           closeSide,
           triggerType,
           triggerPrice: args.triggerPrice,
-          amount,
+          amount: args.amount ?? 'full position',
           orderType: args.price ? `stop-limit @ $${args.price}` : 'stop-market',
         },
       },
@@ -777,6 +795,7 @@ function buildCloseOrderFromBalance(
   const closeAmount = roundToIncrement(
     balance.amount.negated(),
     market.sizeIncrement,
+    BigNumber.ROUND_DOWN,
   );
   if (closeAmount.isZero()) {
     throw new Error(
@@ -789,7 +808,6 @@ function buildCloseOrderFromBalance(
     ? 1 + slippagePct / 100
     : 1 - slippagePct / 100;
 
-  // Use orderbook bid (close short) or ask (close long), fall back to oracle
   const basePrice = isBuy
     ? marketPrice?.bid.gt(0)
       ? marketPrice.bid
@@ -813,9 +831,9 @@ function buildCloseOrderFromBalance(
     order: {
       subaccountOwner,
       subaccountName,
-      price: closePrice.toFixed(),
-      amount: closeAmount.toFixed(0),
-      expiration: Math.floor(Date.now() / 1000) + 1000,
+      price: toMutationPriceInput(closePrice, market.priceIncrement),
+      amount: toMutationAmountInput(closeAmount, market.sizeIncrement),
+      expiration: Date.now(),
       nonce: getOrderNonce(),
       appendix,
     },
@@ -1019,16 +1037,25 @@ export async function placeTriggerOrder(
   requireSigner('place_trigger_order', ctx);
 
   try {
+    const marketData = await resolveMarketData(ctx.client, args.productId);
+
     const orderParams = await buildPriceTriggerOrder({
       client: ctx.client,
       productId: args.productId,
       amount: args.side === 'short' ? -args.amount : args.amount,
       price: args.price,
+      triggerPrice: args.triggerPrice,
       slippagePct: args.slippagePct ?? DEFAULT_SLIPPAGE_PCT,
       reduceOnly: args.reduceOnly ?? true,
       marginMode: args.marginMode ?? 'cross',
       leverage: args.leverage,
+      marketData,
     });
+
+    const roundedTriggerPrice = toMutationPriceInput(
+      new BigNumber(args.triggerPrice),
+      marketData.priceIncrement,
+    );
 
     const data = await ctx.client.market.placeTriggerOrder({
       productId: orderParams.productId,
@@ -1040,7 +1067,7 @@ export async function placeTriggerOrder(
       triggerCriteria: {
         type: 'price' as const,
         criteria: {
-          triggerPrice: args.triggerPrice,
+          triggerPrice: roundedTriggerPrice,
           type: args.triggerType,
         },
       },
@@ -1105,25 +1132,36 @@ export async function placeTwapOrder(
       );
     }
 
-    const perOrderAmount = roundToIncrement(
-      addDecimals(toBigDecimal(args.amount / numOrders)),
+    const orderAssetAmount = toBigDecimal(args.amount);
+    const orderAmountWithSign = isLong
+      ? orderAssetAmount
+      : orderAssetAmount.negated();
+
+    const perOrderAmounts = calculateTwapPerOrderAmounts(
+      orderAmountWithSign,
+      numOrders,
       sizeIncrement,
     );
 
-    const perOrderSigned = isLong ? perOrderAmount : perOrderAmount.negated();
-    const totalAmountX18 = perOrderSigned.times(numOrders);
+    const perOrderAmountsX18 = perOrderAmounts.map((amt) => addDecimals(amt));
 
-    // Sentinel prices that guarantee immediate fill: longs use a price far
-    // above market (refPrice * 1000), shorts use 0.
+    const totalAmountX18 = perOrderAmountsX18.reduce(
+      (sum, a) => sum.plus(a),
+      new BigNumber(0),
+    );
+
     const orderPrice = isLong
-      ? roundToIncrement(refPrice.times(1000), priceIncrement).toFixed()
-      : '0';
+      ? toMutationPriceInput(
+          roundToIncrement(refPrice.times(1000), priceIncrement),
+          priceIncrement,
+        )
+      : toMutationPriceInput(new BigNumber(0), priceIncrement);
 
     const expiration = calculateTwapExpiration(numOrders, intervalSeconds);
 
     const appendix = packOrderAppendix({
       orderExecutionType: 'ioc',
-      triggerType: 'twap',
+      triggerType: 'twap_custom_amounts',
       reduceOnly,
       twap: {
         numOrders,
@@ -1135,7 +1173,7 @@ export async function placeTwapOrder(
       subaccountOwner: ctx.subaccountOwner,
       subaccountName: ctx.subaccountName,
       price: orderPrice,
-      amount: totalAmountX18.toFixed(0),
+      amount: toMutationAmountInput(totalAmountX18),
       expiration,
       appendix,
     };
@@ -1149,6 +1187,9 @@ export async function placeTwapOrder(
             type: 'time' as const,
             criteria: {
               interval: intervalSeconds,
+              amounts: perOrderAmountsX18.map((amt) =>
+                toMutationAmountInput(amt),
+              ),
             },
           },
         },
@@ -1163,7 +1204,6 @@ export async function placeTwapOrder(
           productId: args.productId,
           requestedAmount: args.amount,
           actualAmount: removeDecimals(totalAmountX18.abs()).toFixed(),
-          perOrderAmount: removeDecimals(perOrderAmount).toFixed(),
           numOrders,
           intervalSeconds,
           totalDuration: `${args.durationMinutes} minutes`,

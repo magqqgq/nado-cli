@@ -20,7 +20,9 @@ vi.mock('@nadohq/client', async () => {
   const BN = (await import('bignumber.js')).default;
   const E18 = new BN('1000000000000000000');
   return {
+    NADO_PRODUCT_DECIMALS: 18,
     addDecimals: (v: unknown) => new BN(String(v)).times(E18),
+    removeDecimals: (v: unknown) => new BN(String(v)).dividedBy(E18),
     toBigDecimal: (v: bigint | number) => new BN(v.toString()),
     getOrderNonce: () => '0xdeadbeef',
     packOrderAppendix: (opts: Record<string, unknown>) => {
@@ -92,10 +94,21 @@ describe('toExecutionType', () => {
 // ---------------------------------------------------------------------------
 
 describe('roundToIncrement', () => {
-  it('rounds down to nearest increment', () => {
+  it('rounds to nearest increment (default ROUND_HALF_UP)', () => {
+    // 105.7 / 10 = 10.57 -> rounds to 11 -> 110
     const result = roundToIncrement(
       new BigNumber('105.7'),
       new BigNumber('10'),
+    );
+    expect(result.toNumber()).toBe(110);
+  });
+
+  it('rounds down when explicit ROUND_DOWN is passed', () => {
+    // 105.7 / 10 = 10.57 -> rounds down to 10 -> 100
+    const result = roundToIncrement(
+      new BigNumber('105.7'),
+      new BigNumber('10'),
+      BigNumber.ROUND_DOWN,
     );
     expect(result.toNumber()).toBe(100);
   });
@@ -110,7 +123,8 @@ describe('roundToIncrement', () => {
     expect(result.toNumber()).toBe(105.7);
   });
 
-  it('rounds down small decimal increments', () => {
+  it('rounds small decimal increments with default rounding', () => {
+    // 0.0157 / 0.005 = 3.14 -> rounds to 3 -> 0.015
     const result = roundToIncrement(
       new BigNumber('0.0157'),
       new BigNumber('0.005'),
@@ -118,29 +132,31 @@ describe('roundToIncrement', () => {
     expect(result.toNumber()).toBe(0.015);
   });
 
-  it('handles negative values (rounds toward zero)', () => {
+  it('handles negative values (default ROUND_HALF_UP)', () => {
+    // -105.7 / 10 = -10.57 -> dp(0) rounds to -11 -> -110
     const result = roundToIncrement(
       new BigNumber('-105.7'),
       new BigNumber('10'),
     );
-    // ROUND_DOWN truncates toward zero: -10.57 -> -10 -> -100
-    expect(result.toNumber()).toBe(-100);
+    expect(result.toNumber()).toBe(-110);
   });
 
-  it('handles very small increments', () => {
+  it('handles very small increments (default rounding)', () => {
+    // 1.23456789 / 0.0001 = 12345.6789 -> rounds to 12346 -> 1.2346
     const result = roundToIncrement(
       new BigNumber('1.23456789'),
       new BigNumber('0.0001'),
     );
-    expect(result.toFixed(4)).toBe('1.2345');
+    expect(result.toFixed(4)).toBe('1.2346');
   });
 
-  it('handles large values', () => {
+  it('handles large values (default rounding)', () => {
+    // 99999.99 / 100 = 999.9999 -> rounds to 1000 -> 100000
     const result = roundToIncrement(
       new BigNumber('99999.99'),
       new BigNumber('100'),
     );
-    expect(result.toNumber()).toBe(99900);
+    expect(result.toNumber()).toBe(100000);
   });
 });
 
@@ -204,11 +220,11 @@ describe('buildEngineOrder', () => {
       reduceOnly: false,
     });
 
-    // bid 50000 * 1.02 = 51000, rounded to 0.1 increment = "51000"
+    // bid 50000 * 1.02 = 51000, rounded to 0.1 increment
     expect(result).toEqual({
       productId: 1,
       order: {
-        price: '51000',
+        price: '51000.000000000000000000',
         amount: AMOUNT_0_01_X18,
         expiration: expect.any(Number),
         nonce: '0xdeadbeef',
@@ -228,11 +244,11 @@ describe('buildEngineOrder', () => {
       reduceOnly: false,
     });
 
-    // ask 50100 * 0.98 = 49098, rounded to 0.1 = "49098"
+    // ask 50100 * 0.98 = 49098, rounded to 0.1
     expect(result).toEqual({
       productId: 1,
       order: {
-        price: '49098',
+        price: '49098.000000000000000000',
         amount: `-${AMOUNT_0_01_X18}`,
         expiration: expect.any(Number),
         nonce: '0xdeadbeef',
@@ -255,7 +271,7 @@ describe('buildEngineOrder', () => {
     expect(result).toEqual({
       productId: 1,
       order: {
-        price: '49000',
+        price: '49000.000000000000000000',
         amount: AMOUNT_0_01_X18,
         expiration: expect.any(Number),
         nonce: '0xdeadbeef',
@@ -280,7 +296,7 @@ describe('buildEngineOrder', () => {
     expect(result).toEqual({
       productId: 1,
       order: {
-        price: '49000',
+        price: '49000.000000000000000000',
         amount: AMOUNT_0_01_X18,
         expiration: expect.any(Number),
         nonce: '0xdeadbeef',
@@ -352,21 +368,22 @@ describe('buildEngineOrder', () => {
 describe('buildPriceTriggerOrder', () => {
   beforeEach(() => _resetMarketDataCache());
 
-  it('builds a stop-market long trigger (ioc, bid + slippage, reduceOnly)', async () => {
+  it('builds a stop-market long trigger (ioc, triggerPrice + slippage, reduceOnly)', async () => {
     const client = mockClient(50000, 50100);
     const result = await buildPriceTriggerOrder({
       client,
       productId: 1,
       amount: 0.01,
+      triggerPrice: 48000,
       slippagePct: 2,
       reduceOnly: true,
     });
 
-    // no price -> market order uses bid * (1 + slippage) = 50000 * 1.02 = 51000
+    // no price -> stop-market uses triggerPrice * (1 + slippage) = 48000 * 1.02 = 48960
     expect(result).toEqual({
       productId: 1,
       order: {
-        price: '51000',
+        price: '48960.000000000000000000',
         amount: AMOUNT_0_01_X18,
         expiration: expect.any(Number),
         nonce: '0xdeadbeef',
@@ -389,7 +406,7 @@ describe('buildPriceTriggerOrder', () => {
     expect(result).toEqual({
       productId: 1,
       order: {
-        price: '48000',
+        price: '48000.000000000000000000',
         amount: `-${AMOUNT_0_01_X18}`,
         expiration: expect.any(Number),
         nonce: '0xdeadbeef',
@@ -404,15 +421,17 @@ describe('buildPriceTriggerOrder', () => {
       client,
       productId: 1,
       amount: 0.01,
+      triggerPrice: 48000,
       reduceOnly: true,
       marketData: md1,
     });
 
     expect(client.market.getAllMarkets).not.toHaveBeenCalled();
+    // triggerPrice * (1 + default 2% slippage) = 48000 * 1.02 = 48960
     expect(result).toEqual({
       productId: 1,
       order: {
-        price: '51000',
+        price: '48960.000000000000000000',
         amount: AMOUNT_0_01_X18,
         expiration: expect.any(Number),
         nonce: '0xdeadbeef',

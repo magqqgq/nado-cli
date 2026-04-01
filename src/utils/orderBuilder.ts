@@ -6,7 +6,9 @@ import type {
 import {
   addDecimals,
   getOrderNonce,
+  NADO_PRODUCT_DECIMALS,
   packOrderAppendix,
+  removeDecimals,
   toBigDecimal,
 } from '@nadohq/client';
 import BigNumber from 'bignumber.js';
@@ -24,15 +26,57 @@ export function toExecutionType(tif: string): OrderExecutionType {
 
 export const DEFAULT_SLIPPAGE_PCT = 2;
 
+/**
+ * Matches the trade app's `roundToIncrement` (client/utils/rounding.ts).
+ * Default rounding mode is BigNumber's default (ROUND_HALF_UP) when not
+ * specified — asset amounts should pass ROUND_DOWN explicitly.
+ */
 export function roundToIncrement(
   value: BigNumber,
   increment: BigNumber,
+  roundingMode?: BigNumber.RoundingMode,
 ): BigNumber {
   if (increment.isZero()) return value;
-  return value
-    .dividedBy(increment)
-    .integerValue(BigNumber.ROUND_DOWN)
-    .times(increment);
+  return value.dividedBy(increment).dp(0, roundingMode).times(increment);
+}
+
+/**
+ * Matches the trade app's `roundToString` (client/utils/rounding.ts).
+ * Converts a value to a fixed-point string, defaulting to ROUND_DOWN.
+ */
+export function roundToString(
+  val: BigNumber.Value,
+  decimals: number,
+  roundingMode: BigNumber.RoundingMode = BigNumber.ROUND_DOWN,
+): string {
+  return new BigNumber(val).toFixed(decimals, roundingMode);
+}
+
+/**
+ * Matches the trade app's `toMutationPriceInput` (usePlaceOrderMutationFn.ts).
+ * Rounds to priceIncrement, then formats with NADO_PRODUCT_DECIMALS to
+ * prevent scientific notation.
+ */
+export function toMutationPriceInput(
+  price: BigNumber,
+  priceIncrement: BigNumber,
+): string {
+  const roundedPrice = roundToIncrement(price, priceIncrement);
+  return roundToString(roundedPrice, NADO_PRODUCT_DECIMALS);
+}
+
+/**
+ * Matches the trade app's `toMutationAmountInput` (usePlaceOrderMutationFn.ts).
+ * Rounds to sizeIncrement, then formats as an integer string.
+ */
+export function toMutationAmountInput(
+  amount: BigNumber,
+  sizeIncrement?: BigNumber,
+): string {
+  const roundedAmount = sizeIncrement
+    ? roundToIncrement(amount, sizeIncrement)
+    : amount;
+  return roundToString(roundedAmount, 0);
 }
 
 export interface BuiltOrderParams {
@@ -103,6 +147,7 @@ function resolveAmount(
   const absAmountX18 = roundToIncrement(
     addDecimals(toBigDecimal(Math.abs(amount))),
     sizeIncrement,
+    BigNumber.ROUND_DOWN,
   );
   const signedAmountX18 = isLong ? absAmountX18 : absAmountX18.negated();
   return { absAmountX18, signedAmountX18 };
@@ -115,18 +160,14 @@ async function resolvePrice(
   slippagePct: number,
   priceIncrement: BigNumber,
   price?: number,
-): Promise<string> {
+): Promise<BigNumber> {
   if (price != null) {
-    return roundToIncrement(new BigNumber(price), priceIncrement).toFixed();
+    return roundToIncrement(new BigNumber(price), priceIncrement);
   }
 
   const marketPrice = await client.market.getLatestMarketPrice({ productId });
   const slippageFrac = slippagePct / 100;
 
-  // Match the trade app: start from the same-side top of book and use
-  // slippage to cross the spread.
-  //   Buy (long):  safeBid × (1 + slippage)
-  //   Sell (short): safeAsk × (1 − slippage)
   if (isLong) {
     const bidPrice = marketPrice.bid;
     if (bidPrice.lte(0)) {
@@ -134,10 +175,7 @@ async function resolvePrice(
         `No bid price available for product ${productId}. Cannot place market buy order.`,
       );
     }
-    return roundToIncrement(
-      bidPrice.times(1 + slippageFrac),
-      priceIncrement,
-    ).toFixed();
+    return roundToIncrement(bidPrice.times(1 + slippageFrac), priceIncrement);
   }
 
   const askPrice = marketPrice.ask;
@@ -146,10 +184,44 @@ async function resolvePrice(
       `No ask price available for product ${productId}. Cannot place market sell order.`,
     );
   }
+  return roundToIncrement(askPrice.times(1 - slippageFrac), priceIncrement);
+}
+
+/**
+ * Resolves the execution price for a price-trigger (stop-market / stop-limit) order.
+ *
+ * Matches the trade app's behavior (useTpSlSingleOrderSubmitHandler.ts):
+ *   - stop-limit (price provided): uses the explicit limit price, rounded to increment
+ *   - stop-market (no price): derives the execution price from the trigger price with
+ *     slippage applied — `triggerPrice * (1 ± slippage)`
+ *
+ * This avoids the stale-price problem where using the *current* market price at
+ * order-creation time would produce an execution price that can't fill when the
+ * trigger fires far from the current price.
+ */
+function resolveTriggerOrderPrice(
+  isLong: boolean,
+  slippagePct: number,
+  priceIncrement: BigNumber,
+  price?: number,
+  triggerPrice?: number,
+): BigNumber {
+  if (price != null) {
+    return roundToIncrement(new BigNumber(price), priceIncrement);
+  }
+
+  if (triggerPrice == null) {
+    throw new Error(
+      'Either price or triggerPrice must be provided for trigger orders.',
+    );
+  }
+
+  const slippageFrac = slippagePct / 100;
+  const multiplier = isLong ? 1 + slippageFrac : 1 - slippageFrac;
   return roundToIncrement(
-    askPrice.times(1 - slippageFrac),
+    new BigNumber(triggerPrice).times(multiplier),
     priceIncrement,
-  ).toFixed();
+  );
 }
 
 function resolveIsolatedMargin(
@@ -157,7 +229,7 @@ function resolveIsolatedMargin(
   reduceOnly: boolean,
   leverage: number | undefined,
   amount: number,
-  resolvedPrice: string,
+  resolvedPrice: BigNumber,
   opts?: {
     isMarketOrder: boolean;
     oraclePrice?: BigNumber;
@@ -176,15 +248,12 @@ function resolveIsolatedMargin(
       : leverage;
 
   const signedAmount = toBigDecimal(amount);
-  const orderPrice = toBigDecimal(resolvedPrice);
 
   const marginWithoutInitialPnl = signedAmount
-    .times(orderPrice)
+    .times(resolvedPrice)
     .dividedBy(effectiveLeverage)
     .abs();
 
-  // For market orders, adjust margin to offset potential negative PnL from
-  // oracle-to-orderbook price deviation (matching trade app behavior).
   let takerMarginAdjustment = new BigNumber(0);
   if (opts?.isMarketOrder && opts.oraclePrice) {
     const weight = signedAmount.isPositive()
@@ -193,7 +262,7 @@ function resolveIsolatedMargin(
     takerMarginAdjustment = BigNumber.max(
       signedAmount
         .negated()
-        .times(opts.oraclePrice.minus(orderPrice))
+        .times(opts.oraclePrice.minus(resolvedPrice))
         .times(weight),
       0,
     );
@@ -269,10 +338,8 @@ export async function buildEngineOrder(
   return {
     productId,
     order: {
-      price: resolvedPrice,
-      amount: signedAmountX18.toFixed(0),
-      // Milliseconds — always in the past when interpreted as unix seconds,
-      // so the engine treats it as a non-expiring order.
+      price: toMutationPriceInput(resolvedPrice, priceIncrement),
+      amount: toMutationAmountInput(signedAmountX18, sizeIncrement),
       expiration: Date.now(),
       nonce: getOrderNonce(),
       appendix,
@@ -286,6 +353,14 @@ export interface BuildPriceTriggerOrderInput {
   /** Signed amount in human units: positive = long, negative = short. */
   amount: number;
   price?: number;
+  /**
+   * The trigger price for stop-market orders. When `price` is omitted (stop-market),
+   * the execution price is derived from this trigger price with slippage applied,
+   * matching the trade app's behavior. Without this, the current market price
+   * would be used instead, which can cause orders to not fill when the trigger
+   * fires far from the current price.
+   */
+  triggerPrice?: number;
   slippagePct?: number;
   reduceOnly: boolean;
   marginMode?: 'cross' | 'isolated';
@@ -302,6 +377,7 @@ export async function buildPriceTriggerOrder(
     productId,
     amount,
     price,
+    triggerPrice,
     slippagePct = DEFAULT_SLIPPAGE_PCT,
     reduceOnly,
     marginMode,
@@ -313,13 +389,12 @@ export async function buildPriceTriggerOrder(
   const resolved = marketData ?? (await resolveMarketData(client, productId));
   const { priceIncrement, sizeIncrement } = resolved;
   const { signedAmountX18 } = resolveAmount(amount, sizeIncrement);
-  const resolvedPrice = await resolvePrice(
-    client,
-    productId,
+  const resolvedPrice = resolveTriggerOrderPrice(
     isLong,
     slippagePct,
     priceIncrement,
     price,
+    triggerPrice,
   );
   const isolated = resolveIsolatedMargin(
     marginMode,
@@ -346,9 +421,8 @@ export async function buildPriceTriggerOrder(
   return {
     productId,
     order: {
-      price: resolvedPrice,
-      amount: signedAmountX18.toFixed(0),
-      // Non-expiring: see comment in buildEngineOrder.
+      price: toMutationPriceInput(resolvedPrice, priceIncrement),
+      amount: toMutationAmountInput(signedAmountX18, sizeIncrement),
       expiration: Date.now(),
       nonce: getOrderNonce(),
       appendix,
@@ -367,4 +441,44 @@ export function calculateTwapExpiration(
 ): number {
   const runtimeSeconds = (numOrders - 1) * intervalSeconds;
   return Math.floor(Date.now() / 1000) + runtimeSeconds + 5;
+}
+
+/**
+ * Matches the trade app's `getTwapOrderAmounts` (twap/utils.ts).
+ * Splits totalAmount into numOrders equal parts, rounds each to the
+ * sizeIncrement (ROUND_DOWN), then redistributes the rounding remainder
+ * by adding one sizeIncrement step at a time to the first N orders.
+ */
+export function calculateTwapPerOrderAmounts(
+  totalAmount: BigNumber,
+  numOrders: number,
+  sizeIncrement: BigNumber,
+): BigNumber[] {
+  const decimalAdjustedSizeIncrement = removeDecimals(sizeIncrement);
+  const perOrderAmount = totalAmount.dividedBy(numOrders);
+
+  const roundedAmounts = Array.from({ length: numOrders }, () =>
+    roundToIncrement(
+      perOrderAmount,
+      decimalAdjustedSizeIncrement,
+      BigNumber.ROUND_DOWN,
+    ),
+  );
+
+  let roundingDiff = totalAmount.minus(
+    roundedAmounts.reduce((sum, a) => sum.plus(a), new BigNumber(0)),
+  );
+
+  for (let i = 0; i < numOrders; i++) {
+    if (roundingDiff.isZero()) break;
+
+    const adjustment = roundingDiff.isPositive()
+      ? decimalAdjustedSizeIncrement
+      : decimalAdjustedSizeIncrement.negated();
+
+    roundedAmounts[i] = roundedAmounts[i].plus(adjustment);
+    roundingDiff = roundingDiff.minus(adjustment);
+  }
+
+  return roundedAmounts;
 }

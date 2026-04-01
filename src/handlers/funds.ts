@@ -2,6 +2,7 @@ import { addDecimals } from '@nadohq/client';
 
 import type { NadoContext } from '../context.js';
 import { ToolExecutionError } from '../utils/errors.js';
+import { roundToString } from '../utils/orderBuilder.js';
 import { requireSigner } from '../utils/requireSigner.js';
 import { getTokenDecimals } from '../utils/resolveMarket.js';
 import type { CommandResult } from './types.js';
@@ -27,7 +28,7 @@ export async function depositCollateral(
       ctx.chainEnv,
       args.productId,
     );
-    const tokenAmount = addDecimals(args.amount, decimals);
+    const tokenAmount = roundToString(addDecimals(args.amount, decimals), 0);
 
     await ctx.client.spot.approveAllowance({
       productId: args.productId,
@@ -76,7 +77,7 @@ export async function withdrawCollateral(
       subaccountOwner: ctx.subaccountOwner,
       subaccountName: ctx.subaccountName,
       productId: args.productId,
-      amount: addDecimals(args.amount, decimals),
+      amount: roundToString(addDecimals(args.amount, decimals), 0),
       spotLeverage: args.spotLeverage,
     });
     return { data };
@@ -113,7 +114,7 @@ export async function transferQuote(
       subaccountOwner: ctx.subaccountOwner,
       subaccountName: from,
       recipientSubaccountName: to,
-      amount: addDecimals(args.amount),
+      amount: roundToString(addDecimals(args.amount), 0),
     });
     return { data };
   } catch (err) {

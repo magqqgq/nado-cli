@@ -4,6 +4,7 @@ import BigNumber from 'bignumber.js';
 import type { NadoContext } from '../context.js';
 import { ToolExecutionError } from '../utils/errors.js';
 import { fmtNumber, fmtUsd } from '../utils/formatting.js';
+import { roundToString } from '../utils/orderBuilder.js';
 import { requireSigner } from '../utils/requireSigner.js';
 import type { CommandResult } from './types.js';
 
@@ -166,7 +167,7 @@ export async function mintNlp(
     const data = await ctx.client.spot.mintNlp({
       subaccountOwner: ctx.subaccountOwner,
       subaccountName: ctx.subaccountName,
-      quoteAmount: addDecimals(args.quoteAmount),
+      quoteAmount: roundToString(addDecimals(args.quoteAmount), 0),
       spotLeverage: args.spotLeverage,
     });
     return { data: { ...data, estimate } };
@@ -202,7 +203,7 @@ export async function burnNlp(
     const data = await ctx.client.spot.burnNlp({
       subaccountOwner: ctx.subaccountOwner,
       subaccountName: ctx.subaccountName,
-      nlpAmount: addDecimals(args.nlpAmount),
+      nlpAmount: roundToString(addDecimals(args.nlpAmount), 0),
     });
     return { data: { ...data, estimate } };
   } catch (err) {

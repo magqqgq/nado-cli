@@ -6,6 +6,7 @@ import {
   placeOrderWithTpSl,
   placeTpSlFromPosition,
 } from '../../handlers/trade.js';
+import { _resetMarketDataCache } from '../../utils/orderBuilder.js';
 
 // ---------------------------------------------------------------------------
 // Mock @nadohq/client
@@ -15,6 +16,7 @@ vi.mock('@nadohq/client', async () => {
   const BN = (await import('bignumber.js')).default;
   const _E18 = new BN('1000000000000000000');
   return {
+    NADO_PRODUCT_DECIMALS: 18,
     addDecimals: (v: unknown) => new BN(String(v)).times(_E18),
     removeDecimals: (v: unknown) => new BN(String(v)).dividedBy(_E18),
     toBigDecimal: (v: bigint | number) => new BN(v.toString()),
@@ -120,7 +122,10 @@ function mockCtx(overrides?: {
 // ---------------------------------------------------------------------------
 
 describe('placeOrderWithTpSl', () => {
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(() => {
+    vi.clearAllMocks();
+    _resetMarketDataCache();
+  });
 
   it('places main order + TP + SL trigger orders', async () => {
     const ctx = mockCtx();
@@ -144,13 +149,17 @@ describe('placeOrderWithTpSl', () => {
     // TP: long position → oracle_price_above
     const tpCall = triggerCalls[0][0];
     expect(tpCall.triggerCriteria.criteria.type).toBe('oracle_price_above');
-    expect(tpCall.triggerCriteria.criteria.triggerPrice).toBe(95000);
+    expect(tpCall.triggerCriteria.criteria.triggerPrice).toBe(
+      '95000.000000000000000000',
+    );
     expect(tpCall.triggerCriteria.criteria.dependency).toBeUndefined();
 
     // SL: long position → oracle_price_below
     const slCall = triggerCalls[1][0];
     expect(slCall.triggerCriteria.criteria.type).toBe('oracle_price_below');
-    expect(slCall.triggerCriteria.criteria.triggerPrice).toBe(80000);
+    expect(slCall.triggerCriteria.criteria.triggerPrice).toBe(
+      '80000.000000000000000000',
+    );
     expect(slCall.triggerCriteria.criteria.dependency).toBeUndefined();
 
     const data = result.data as any;
@@ -177,7 +186,9 @@ describe('placeOrderWithTpSl', () => {
     // Short + TP → oracle_price_below
     const tpCall = ctx.client.market.placeTriggerOrder.mock.calls[0][0];
     expect(tpCall.triggerCriteria.criteria.type).toBe('oracle_price_below');
-    expect(tpCall.triggerCriteria.criteria.triggerPrice).toBe(2000);
+    expect(tpCall.triggerCriteria.criteria.triggerPrice).toBe(
+      '2000.000000000000000000',
+    );
 
     const data = result.data as any;
     expect(data.tp).toBeDefined();
@@ -266,7 +277,10 @@ describe('placeOrderWithTpSl', () => {
 // ---------------------------------------------------------------------------
 
 describe('placeTpSlFromPosition', () => {
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(() => {
+    vi.clearAllMocks();
+    _resetMarketDataCache();
+  });
 
   it('auto-detects long cross position and places TP', async () => {
     const ctx = mockCtx({
@@ -364,7 +378,7 @@ describe('placeTpSlFromPosition', () => {
     });
 
     const data = result.data as any;
-    expect(data.summary.amount).toBeCloseTo(0.05);
+    expect(data.summary.amount).toBe('full position');
   });
 
   it('uses explicit amount when provided', async () => {
